@@ -1,0 +1,17 @@
+LOADED desktop in 1.8s: {"left":"Qwen2.5 0.5B Instruct · Q8_0 · ctx 2048","right":"WebGPU · nvidia lovelace · browser cache","err":""}
+ATTACH: {"rowHidden":false,"name":"sales.csv","meta":"101 B · 101 chars · included in prompt","reportBtn":{"disabled":false,"text":"Report","visible":true}}
+  [0.3s] status: Qwen2.5 0.5B Instruct is thinking… | prefill + decode on WebGPU…
+
+[desktop Report sales.csv] DONE in 3.7s
+  user: Write a summary report. | 📎 sales.csv · 101 B · LLM summary report · input 160 tokens (table analysis, 8 lines)
+  ----
+Summary Report — sales.csv
+
+- The sales data shows that the West region has the highest revenue with a total of $162,900, an average of $40,725 per unit, and a growth rate of 9.25%.
+- The East region has the lowest revenue with a total of $27,500, an average of $271.25 per unit, and a growth rate of -4%.
+- The North region has the highest units with a total of 1,085 units, an average of 271.25 units per unit, and a growth rate of 9.25%.
+- The South region has the lowest units with a total of 180 units, an average of 180 units per unit, and a growth rate of -4%.
+  ----
+  meta: LLM report · 176 tok · 48.9 tok/s · 3.6s · nvidia lovelace
+
+logs: (none)

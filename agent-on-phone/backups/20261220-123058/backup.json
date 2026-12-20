@@ -1,0 +1,17 @@
+{
+ "created": "2026-12-20T12:30:58",
+ "profile": "balanced",
+ "device": "R9JNC05FY0J",
+ "model": "SM-A115F",
+ "settings": {
+  "wifi_scan_always_enabled": {
+   "old": "1",
+   "new": "0"
+  },
+  "ble_scan_always_enabled": {
+   "old": null,
+   "new": "0"
+  }
+ },
+ "packages": []
+}

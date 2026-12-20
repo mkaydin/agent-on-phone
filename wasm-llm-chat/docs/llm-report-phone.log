@@ -1,0 +1,86 @@
+CARDS: [
+  'SmolLM2 135M Instruct · Q4_0RecommendedCached in browser',
+  'SmolLM2 135M InstructCached in browser',
+  'SmolLM2 360M Instruct · Q4_0',
+  'SmolLM2 360M Instruct',
+  'Qwen2.5 0.5B Instruct'
+]
+MEM start: {"availMB":715,"swapFreeMB":2597}
+LOADED: {"left":"SmolLM2 135M Instruct · Q4_0 · Q4_0 · ctx 1024","right":"CPU worker · WASM SIMD · browser cache","err":"","seconds":2.6} MEM: {"availMB":427,"swapFreeMB":2592}
+ATTACH: {"files":1} {"name":"sales.csv","meta":"101 B · 101 chars · included in prompt","reportDisabled":false}
+  [0.7s] loading report model: Downloading model from this PC… 4%
+  [0.7s] status: Loading model… | CPU worker · WASM SIMD · browser cache
+  [5.1s] loading report model: Downloading model from this PC… 79%
+
+[8.9s] report model loaded: SmolLM2 360M Instruct · Q4_0 is thinking… | prefill + decode on device… | MEM {"availMB":133,"swapFreeMB":2415}
+  [9.1s] status: SmolLM2 360M Instruct · Q4_0 is thinking… | prefill + decode on device…
+  [17.3s] SmolLM2 360M Instruct · Q4_0 is thinking… | MemAvail 140MB
+  [25.6s] SmolLM2 360M Instruct · Q4_0 is thinking… | MemAvail 144MB
+  [33.9s] Writing report — prefill 6/87 tokens | MemAvail 221MB
+  [42.1s] Writing report — prefill 6/87 tokens | MemAvail 221MB
+  [50.3s] Writing report — prefill 6/87 tokens | MemAvail 218MB
+  [58.6s] Writing report — prefill 12/87 tokens | MemAvail 191MB
+  [66.8s] Writing report — prefill 12/87 tokens | MemAvail 198MB
+  [75.1s] Writing report — prefill 18/87 tokens | MemAvail 190MB
+  [83.4s] Writing report — prefill 18/87 tokens | MemAvail 193MB
+  [91.6s] Writing report — prefill 18/87 tokens | MemAvail 189MB
+  [99.8s] Writing report — prefill 24/87 tokens | MemAvail 188MB
+  [108.1s] Writing report — prefill 24/87 tokens | MemAvail 187MB
+  [116.3s] Writing report — prefill 30/87 tokens | MemAvail 184MB
+  [124.6s] Writing report — prefill 30/87 tokens | MemAvail 176MB
+  [132.8s] Writing report — prefill 30/87 tokens | MemAvail 174MB
+  [141.1s] Writing report — prefill 36/87 tokens | MemAvail 172MB
+  [149.3s] Writing report — prefill 36/87 tokens | MemAvail 179MB
+  [157.6s] Writing report — prefill 36/87 tokens | MemAvail 179MB
+  [165.9s] Writing report — prefill 42/87 tokens | MemAvail 396MB
+  [174.1s] Writing report — prefill 42/87 tokens | MemAvail 395MB
+  [182.4s] Writing report — prefill 48/87 tokens | MemAvail 398MB
+  [190.6s] Writing report — prefill 48/87 tokens | MemAvail 398MB
+  [198.8s] Writing report — prefill 48/87 tokens | MemAvail 396MB
+  [207.1s] Writing report — prefill 54/87 tokens | MemAvail 395MB
+  [215.3s] Writing report — prefill 54/87 tokens | MemAvail 394MB
+  [223.5s] Writing report — prefill 60/87 tokens | MemAvail 392MB
+  [231.7s] Writing report — prefill 60/87 tokens | MemAvail 389MB
+  [240.0s] Writing report — prefill 60/87 tokens | MemAvail 392MB
+  [248.2s] Writing report — prefill 66/87 tokens | MemAvail 389MB
+  [256.5s] Writing report — prefill 66/87 tokens | MemAvail 389MB
+  [264.7s] Writing report — prefill 72/87 tokens | MemAvail 386MB
+  [273.0s] Writing report — prefill 72/87 tokens | MemAvail 386MB
+  [281.2s] Writing report — prefill 72/87 tokens | MemAvail 388MB
+  [289.5s] Writing report — prefill 78/87 tokens | MemAvail 391MB
+  [297.7s] Writing report — prefill 78/87 tokens | MemAvail 390MB
+  [306.0s] Writing report — prefill 84/87 tokens | MemAvail 387MB
+  [314.2s] Writing report — prefill 84/87 tokens | MemAvail 385MB
+  [322.5s] Writing report — prefill 87/87 tokens | MemAvail 382MB
+  [330.7s] Writing report — prefill 87/87 tokens | MemAvail 382MB
+  [338.9s] Writing report — prefill 87/87 tokens | MemAvail 385MB
+  [347.2s] Writing report — prefill 87/87 tokens | MemAvail 383MB
+  [355.4s] Writing report — prefill 87/87 tokens | MemAvail 381MB
+  [363.6s] Writing report — prefill 87/87 tokens | MemAvail 379MB
+  [371.9s] Writing report — prefill 87/87 tokens | MemAvail 378MB
+  [380.1s] Writing report — prefill 87/87 tokens | MemAvail 382MB
+  [388.3s] Writing report — prefill 87/87 tokens | MemAvail 381MB
+  [396.5s] Writing report — prefill 87/87 tokens | MemAvail 346MB
+  [404.8s] Writing report — prefill 87/87 tokens | MemAvail 343MB
+  [413.0s] Writing report — prefill 87/87 tokens | MemAvail 341MB
+  [421.2s] Writing report — prefill 87/87 tokens | MemAvail 341MB
+  [429.4s] Writing report — prefill 87/87 tokens | MemAvail 341MB
+  [437.7s] Writing report — prefill 87/87 tokens | MemAvail 339MB
+  [445.9s] Writing report — prefill 87/87 tokens | MemAvail 338MB
+  [454.1s] Writing report — prefill 87/87 tokens | MemAvail 337MB
+  [462.3s] Writing report — prefill 87/87 tokens | MemAvail 341MB
+  [470.6s] Writing report — prefill 87/87 tokens | MemAvail 340MB
+  [478.8s] Writing report — prefill 87/87 tokens | MemAvail 339MB
+  [484.5s] status: Loading model… | CPU worker · WASM SIMD · downloaded
+
+[PHONE LLM REPORT] DONE in 484.5s (report model loaded at 8.9s, min MemAvailable 142 MB)
+  user: {"bubble":"Write a summary report.","meta":"📎 sales.csv · 101 B · LLM summary report · input 44 tokens (table analysis, 2 lines)"}
+  ---- REPORT ----
+Summary Report — sales.csv
+
+- CSV table with 4 rows and 4 columns: region, revenue, units, growth.
+- Revenue: total 162,900, average 40,725.
+  ----
+  meta: LLM report · 43 tok · 87 in · 0.1 tok/s · 475.3s · WASM SIMD
+MEM after report: {"availMB":680,"swapFreeMB":2511}
+RESTORED (after +9s): {"left":"SmolLM2 135M Instruct · Q4_0 · Q4_0 · ctx 1024","right":"CPU worker · WASM SIMD · browser cache","panelHidden":true,"inputDisabled":false,"mem":{"availMB":486,"swapFreeMB":2519}}

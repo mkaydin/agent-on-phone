@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0a0f1e" />
+  <meta name="color-scheme" content="dark" />
+  <title>Local LLM · WebGPU on your phone</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230a0f1e'/%3E%3Cpath d='M32 10 52 32 32 54 12 32Z' fill='%2338d6c8'/%3E%3Cpath d='M32 22 42 32 32 42 22 32Z' fill='%230a0f1e'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div id="app" class="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">◆</div>
+        <div class="brand-text">
+          <div class="brand-title">Local LLM</div>
+          <div class="brand-sub">on-device · local</div>
+        </div>
+      </div>
+      <div class="top-actions">
+        <span id="backend-badge" class="badge badge-muted">starting…</span>
+        <button id="btn-models" class="icon-btn" type="button" title="Models">Models</button>
+        <button id="btn-clear" class="icon-btn" type="button" title="Clear conversation">Clear</button>
+      </div>
+    </header>
+
+    <main class="main">
+      <section id="chat-view" class="chat-view">
+        <div id="chat-scroll" class="chat-scroll">
+          <div id="empty-state" class="empty-state">
+            <div class="hero-mark" aria-hidden="true">◆</div>
+            <h1>Small LLM. Big privacy.</h1>
+            <p>The model downloads once from this PC, then runs <strong>100% locally</strong> in your browser. Nothing is sent anywhere. Attach a text file with <strong>📎</strong> to ask about it directly — its contents are included in the prompt.</p>
+            <div class="roadmap" aria-hidden="true">
+              <span class="step step-done">Rust UI → WASM</span>
+              <span class="step-arrow">→</span>
+              <span class="step step-done">Rust engine → WASM</span>
+              <span class="step-arrow">→</span>
+              <span class="step step-done">wgpu → WebGPU</span>
+            </div>
+          </div>
+          <div id="messages" class="messages" aria-live="polite"></div>
+        </div>
+
+        <div class="composer">
+          <div class="chips" id="suggestions"></div>
+          <div id="attach-row" class="attach-row hidden">
+            <div class="attach-chip">
+              <span class="attach-icon" aria-hidden="true">📎</span>
+              <span class="attach-info">
+                <span id="attach-name" class="attach-name"></span>
+                <span id="attach-meta" class="attach-meta"></span>
+              </span>
+              <button id="btn-attach-remove" type="button" class="attach-remove" title="Remove attachment" aria-label="Remove attachment">✕</button>
+            </div>
+            <button id="btn-file-report" class="report-btn" type="button" title="Ask the local LLM to write a summary report about the attached file">Report</button>
+          </div>
+          <div class="composer-box">
+            <button id="btn-attach" class="attach-btn" type="button" title="Attach a text file (sent directly in the prompt)" aria-label="Attach a text file">📎</button>
+            <textarea id="prompt-input" rows="1" placeholder="Load a model to start chatting…" autocomplete="off" autocapitalize="sentences" spellcheck="false" disabled></textarea>
+            <button id="btn-send" class="send-btn" type="button" disabled aria-label="Send message">Send</button>
+            <button id="btn-stop" class="stop-btn hidden" type="button" aria-label="Stop generating">Stop</button>
+            <input id="file-input" class="hidden" type="file" accept="text/*,.txt,.md,.markdown,.json,.csv,.tsv,.log,.xml,.yaml,.yml,.ini,.cfg,.conf,.html,.htm,.css,.js,.mjs,.ts,.tsx,.jsx,.py,.rs,.c,.h,.cpp,.hpp,.java,.kt,.go,.sh,.bash,.sql,.toml" />
+          </div>
+          <div class="composer-meta">
+            <span id="status-left">Starting engine…</span>
+            <span id="status-right"></span>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <div id="model-panel" class="model-panel">
+      <div class="model-backdrop" id="model-backdrop"></div>
+      <div class="model-sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+        <div class="sheet-head">
+          <div>
+            <h2 id="sheet-title">Choose a model</h2>
+            <p class="muted">Downloaded once from this PC and cached in your browser. Inference runs locally on your phone.</p>
+          </div>
+          <button id="btn-model-close" class="icon-btn hidden" type="button" aria-label="Close model sheet">Close</button>
+        </div>
+        <div class="gen-settings">
+          <div class="gen-group">
+            <span class="gen-label">Creativity</span>
+            <div id="temp-opts" class="seg"></div>
+          </div>
+          <div class="gen-group">
+            <span class="gen-label">Max reply tokens</span>
+            <div id="maxtok-opts" class="seg"></div>
+          </div>
+        </div>
+        <div id="engine-notice" class="notice hidden"></div>
+        <div id="model-list" class="model-list"></div>
+        <div id="model-error" class="notice notice-error hidden"></div>
+        <div id="progress-box" class="progress-box hidden">
+          <div class="progress-row">
+            <span id="progress-label">Preparing…</span>
+            <span id="progress-pct">0%</span>
+          </div>
+          <div class="progress-track"><div id="progress-fill" class="progress-fill"></div></div>
+          <div id="progress-sub" class="muted small"></div>
+        </div>
+        <div class="sheet-foot">
+          <div id="storage-line" class="muted small"></div>
+          <button id="btn-load" class="primary-btn" type="button" disabled>Download &amp; load</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="toast" class="toast hidden" role="status"></div>
+  </div>
+
+  <script type="module">
+    import init from "/pkg/llm_chat_ui.js";
+    try {
+      await init();
+    } catch (err) {
+      console.error(err);
+      const app = document.getElementById("app");
+      if (app) {
+        app.innerHTML = '<div style="padding:24px;font-family:system-ui;color:#e8ecf4"><h2>Could not start the app</h2><pre style="white-space:pre-wrap;color:#ff8f8f">' + String(err) + '</pre></div>';
+      }
+    }
+  </script>
+</body>
+</html>

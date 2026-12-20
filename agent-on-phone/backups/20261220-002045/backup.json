@@ -1,0 +1,19 @@
+{
+ "created": "2026-12-20T00:20:45",
+ "profile": "aggressive",
+ "device": "R9JNC05FY0J",
+ "model": "SM-A115F",
+ "settings": {},
+ "packages": [
+  {
+   "pkg": "com.osp.app.signin",
+   "label": "Samsung Account sign-in (Store/Cloud/FMM already off)",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.sec.spp.push",
+   "label": "Samsung Push Service (for Samsung apps)",
+   "action": "disable"
+  }
+ ]
+}

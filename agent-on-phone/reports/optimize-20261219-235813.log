@@ -1,0 +1,62 @@
+
+  Applying (51 action(s))… backup: backups/20261219-235813
+  ✔ Always-on Wi-Fi scanning → off (fewer background wakeups)
+  ✔ Always-on Bluetooth scanning → off (fewer background wakeups)
+  ✔ disabled com.android.vending
+  ✔ disabled com.google.android.googlequicksearchbox
+  ✔ disabled com.google.android.apps.maps
+  ✔ disabled com.google.android.youtube
+  ✔ restricted background: com.google.android.gm
+  ✔ disabled com.sec.android.app.samsungapps
+  ✔ disabled com.sec.android.daemonapp
+  ✔ disabled com.samsung.android.beaconmanager
+  ✔ disabled com.samsung.android.mobileservice
+  ✔ disabled com.samsung.android.scloud
+  ✔ disabled com.samsung.android.fmm
+  ✔ disabled com.samsung.android.app.galaxyfinder
+  ✔ disabled com.samsung.android.app.taskedge
+  ✔ disabled com.samsung.android.app.appsedge
+  ✔ disabled com.samsung.android.app.clipboardedge
+  ✔ disabled com.samsung.android.video
+  ✔ disabled com.samsung.android.app.cocktailbarservice
+  ✔ disabled com.samsung.android.service.peoplestripe
+  ✔ disabled com.samsung.android.mdx.quickboard
+  ✔ disabled com.samsung.android.mdx.kit
+  ✔ disabled com.samsung.android.smartmirroring
+  ✔ disabled com.samsung.android.allshare.service.fileshare
+  ✔ disabled com.samsung.android.allshare.service.mediashare
+  ✔ disabled com.samsung.android.app.sharelive
+  ✔ disabled com.samsung.android.app.settings.bixby
+  ✔ disabled com.samsung.android.mapsagent
+  ✔ disabled com.samsung.android.location
+  ✔ disabled com.samsung.android.forest
+  ✔ disabled com.samsung.android.da.daagent
+  ✔ disabled com.samsung.android.rubin.app
+  ✔ disabled com.sec.android.app.quicktool
+  ✔ disabled com.sec.android.app.DataCreate
+  ✔ disabled com.sec.android.app.bluetoothtest
+  ✔ disabled com.sec.epdgtestapp
+  ✔ disabled com.samsung.android.networkdiagnostic
+  ✔ disabled com.hiya.star
+  ✔ disabled com.samsung.android.kgclient
+  ✔ disabled com.samsung.android.mdm
+  ✔ disabled com.sec.enterprise.knox.cloudmdm.smdms
+  ✔ disabled com.sec.enterprise.mdm.services.simpin
+  ✔ disabled com.samsung.klmsagent
+  ✔ disabled com.google.android.apps.tachyon
+  ✔ disabled com.google.android.gms.location.history
+  ✔ disabled com.google.android.feedback
+  ✔ disabled com.google.android.partnersetup
+  ✔ disabled com.google.android.apps.turbo
+  ✔ force-stopped 1/1 bloat processes
+  ✔ trimmed caches: free storage 14.6 GB → 14.9 GB (freed 344.0 MB)
+  ✔ am kill-all
+
+  RESULT
+    Actions OK: 51 · failed: 0 · packages disabled: 45
+    RAM available:  574 MB → 817 MB
+    Swap used:      849 MB → 532 MB
+    Free storage:   14.6 GB → 14.9 GB
+    LRU processes:  40 → 22
+
+  Backup:  backups/20261219-235813  (undo with: ./phone restore backups/20261219-235813)

@@ -1,0 +1,49 @@
+[package]
+name = "llm-chat-ui"
+version = "0.1.0"
+edition = "2021"
+description = "Rust/WASM chat screen for the local WebGPU LLM"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[workspace]
+
+[dependencies]
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+console_error_panic_hook = "0.1"
+
+[dependencies.web-sys]
+version = "0.3"
+features = [
+  "Window",
+  "Document",
+  "Element",
+  "Node",
+  "NodeList",
+  "HtmlElement",
+  "HtmlTextAreaElement",
+  "HtmlButtonElement",
+  "HtmlInputElement",
+  "File",
+  "FileList",
+  "Blob",
+  "Event",
+  "EventTarget",
+  "MouseEvent",
+  "KeyboardEvent",
+  "DomTokenList",
+  "CssStyleDeclaration",
+  "Response",
+  "Headers",
+  "Request",
+  "RequestInit",
+  "RequestMode",
+  "Text",
+  "Navigator",
+  "console",
+]

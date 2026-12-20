@@ -1,0 +1,16 @@
+
+  Applying (4 action(s))… backup: backups/20261220-002045
+  ✔ disabled com.osp.app.signin
+  ✔ disabled com.sec.spp.push
+  ✔ caches already trimmed (free storage 14.4 GB, 61% free)
+  ✔ am kill-all
+  note: persistent system-UID process still alive (refuses force-stop, package is disabled): com.sec.android.sdhms — gone after reboot
+
+  RESULT
+    Actions OK: 4 · failed: 0 · packages disabled: 2
+    RAM available:  325 MB → 602 MB
+    Swap used:      603 MB → 508 MB
+    Free storage:   14.4 GB → 14.4 GB
+    LRU processes:  39 → 22
+
+  Backup:  backups/20261220-002045  (undo with: ./phone restore backups/20261220-002045)

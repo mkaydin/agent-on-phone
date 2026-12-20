@@ -1,0 +1,42 @@
+
+  Applying (30 action(s))… backup: backups/20261219-234012
+  ✔ Transition animation scale 1.0× → 0.5×
+  ✔ Animator duration scale 1.0× → 0.5×
+  ✔ RAM Plus → off (ram_expand_size=0; reboot required)
+  ✔ Cached-app freezer → enabled (reboot required)
+  ✔ disabled com.facebook.appmanager
+  ✔ disabled com.facebook.services
+  ✔ disabled com.facebook.system
+  ✔ disabled com.dti.samsung
+  ✔ disabled com.samsung.android.dqagent
+  ✔ disabled com.sec.android.sdhms
+  ✔ disabled com.samsung.android.lool
+  ✔ disabled com.samsung.android.sm.policy
+  ✔ disabled com.amazon.appmanager
+  ✔ disabled com.sec.android.soagent
+  ✔ disabled com.wssyncmldm
+  ✔ disabled com.samsung.android.app.updatecenter
+  ✔ disabled com.samsung.android.kidsinstaller
+  ✔ disabled com.samsung.android.app.dressroom
+  ✔ disabled com.samsung.android.app.watchmanagerstub
+  ✔ disabled com.samsung.android.sdm.config
+  ✔ disabled com.samsung.android.smartswitchassistant
+  ✔ restricted background: com.android.vending
+  ✔ restricted background: com.google.android.googlequicksearchbox
+  ✔ restricted background: com.google.android.apps.maps
+  ✔ restricted background: com.google.android.youtube
+  ✔ restricted background: com.sec.android.app.sbrowser
+  ✔ disabled com.google.android.projection.gearhead
+  ✔ disabled com.google.android.apps.restore
+  ✘ cache trim made no difference (2.5 GB) 
+  ✔ am kill-all
+
+  RESULT
+    Actions OK: 29 · failed: 1 · packages disabled: 19
+    RAM available:  547 MB → 811 MB
+    Swap used:      539 MB → 655 MB
+    App cache:      2.5 GB → 2.5 GB
+    LRU processes:  41 → 28
+    Reboot the phone to finish applying RAM Plus / cached-app freezer changes.
+
+  Backup:  backups/20261219-234012  (undo with: ./phone restore backups/20261219-234012)

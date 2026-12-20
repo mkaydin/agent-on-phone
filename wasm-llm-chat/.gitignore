@@ -1,0 +1,16 @@
+# build artifacts
+server/target/
+ui/target/
+ui/Cargo.lock
+server/Cargo.lock
+ui/bridge.js
+web/pkg/
+web/vendor/cera/
+# downloaded models (scripts/get-models.sh)
+models/*.gguf
+# local test artifacts
+*.png.tmp
+
+# local CA / HTTPS certificates (scripts/gen-certs.sh)
+certs/
+web/certs/

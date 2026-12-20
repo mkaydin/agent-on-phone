@@ -1,0 +1,125 @@
+{
+  "snapshot_time": "2026-12-20T12:31:10",
+  "device": "Samsung Galaxy A11 (SM-A115F / a11q)",
+  "android": "12",
+  "build": "SP1A.210812.016.A115FXXS6CWK2",
+  "security_patch": "2023-11-01",
+  "rooted": false,
+  "score": 90,
+  "grade": "GOOD",
+  "findings": [
+    {
+      "severity": "WARN",
+      "title": "10 crash/ANR exit(s) in the last 48h"
+    },
+    {
+      "severity": "WARN",
+      "title": "55 low-memory kills since last boot (12h 13m uptime)"
+    },
+    {
+      "severity": "INFO",
+      "title": "RAM Plus is active (+2048 MB zram swap)"
+    },
+    {
+      "severity": "INFO",
+      "title": "Load average elevated while CPU is idle \u2014 3.8 on 8 cores"
+    }
+  ],
+  "memory_mb": {
+    "total": 1810,
+    "available": 858,
+    "available_pct": 47.4,
+    "swap_used": 467,
+    "swap_total": 3072,
+    "ram_plus_mb": 2048
+  },
+  "cpu": {
+    "load": [
+      3.75,
+      3.48,
+      3.5
+    ],
+    "cores": 8,
+    "sampled_busy_pct": 2.7
+  },
+  "storage_gb": {
+    "total": 23.49,
+    "free": 11.26,
+    "app_cache_mb": 780
+  },
+  "battery": {
+    "level": 100,
+    "status": "full",
+    "temp_c": 30.8,
+    "health_estimate_pct": 98.0,
+    "estimated_mah": 3929.0,
+    "learned_mah": 4010.0
+  },
+  "packages": {
+    "installed": 314,
+    "third_party": 9,
+    "disabled": 71
+  },
+  "processes": {
+    "app_system": 139,
+    "kernel_threads": 646,
+    "lru": 19
+  },
+  "dexopt": {
+    "speed": 67,
+    "speed-profile": 202,
+    "verify": 9,
+    "unknown": 5
+  },
+  "top_memory_processes": [
+    {
+      "name": "system_server",
+      "rss_mb": 123
+    },
+    {
+      "name": "com.google.android.gms",
+      "rss_mb": 101
+    },
+    {
+      "name": "com.android.systemui",
+      "rss_mb": 65
+    },
+    {
+      "name": "com.sec.android.app.launcher",
+      "rss_mb": 57
+    },
+    {
+      "name": "android.process.media",
+      "rss_mb": 31
+    },
+    {
+      "name": "com.samsung.android.honeyboard",
+      "rss_mb": 31
+    }
+  ],
+  "crash_anr_exits_48h": 10,
+  "low_memory_kills_6h": 55,
+  "top_lmk_packages": {
+    "com.google.android.gsf": 9,
+    "com.android.chrome": 6,
+    "com.qualcomm.atfwd": 4,
+    "android": 4,
+    "com.google.android.gm": 3
+  },
+  "optimizer": {
+    "settings": {
+      "window_animation_scale": "0.0",
+      "wifi_scan_always_enabled": "0",
+      "ble_scan_always_enabled": "0",
+      "ram_expand_size": "2048"
+    },
+    "latest_backup": "20261220-123058",
+    "backups": [
+      "20261220-123058",
+      "20261220-002045",
+      "20261219-235813",
+      "20261219-234237",
+      "20261219-234012"
+    ]
+  }
+}

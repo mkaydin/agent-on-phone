@@ -1,0 +1,16 @@
+
+  Applying (4 action(s))… backup: backups/20261220-123058
+  ✔ Always-on Wi-Fi scanning → off (fewer background wakeups)
+  ✔ Always-on Bluetooth scanning → off (fewer background wakeups)
+  ✔ trimmed caches: free storage 10.3 GB → 11.3 GB (freed 1.0 GB)
+  ✔ am kill-all
+  note: persistent system-UID process still alive (refuses force-stop; package is disabled): com.sec.android.sdhms — cannot be killed from adb shell
+
+  RESULT
+    Actions OK: 4 · failed: 0 · packages disabled: 0
+    RAM available:  848 MB → 859 MB
+    Swap used:      478 MB → 467 MB
+    Free storage:   10.3 GB → 11.3 GB
+    LRU processes:  22 → 19
+
+  Backup:  backups/20261220-123058  (undo with: ./phone restore backups/20261220-123058)

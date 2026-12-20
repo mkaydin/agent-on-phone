@@ -1,0 +1,70 @@
+{
+  "default": "smollm2-135m-q4",
+  "models": [
+    {
+      "id": "smollm2-135m-q4",
+      "name": "SmolLM2 135M Instruct · Q4_0",
+      "file": "/models/SmolLM2-135M-Instruct-Q4_0.gguf",
+      "size_bytes": 91893088,
+      "params": "135M",
+      "quant": "Q4_0",
+      "context": 2048,
+      "max_tokens": 192,
+      "license": "Apache-2.0",
+      "description": "Smallest and lightest: 92 MB download, 2048-token context (1024 on phones), lowest RAM. Recommended for 2 GB phones like the Galaxy A11.",
+      "recommended": true
+    },
+    {
+      "id": "smollm2-135m",
+      "name": "SmolLM2 135M Instruct",
+      "file": "/models/SmolLM2-135M-Instruct-Q8_0.gguf",
+      "size_bytes": 144811360,
+      "params": "135M",
+      "quant": "Q8_0",
+      "context": 2048,
+      "max_tokens": 256,
+      "license": "Apache-2.0",
+      "description": "Same tiny model at higher Q8_0 quality, with TurboQuant compressed KV cache on WebGPU. 145 MB download.",
+      "recommended": false
+    },
+    {
+      "id": "smollm2-360m-q4",
+      "name": "SmolLM2 360M Instruct · Q4_0",
+      "file": "/models/SmolLM2-360M-Instruct-Q4_0.gguf",
+      "size_bytes": 229733280,
+      "params": "360M",
+      "quant": "Q4_0",
+      "context": 2048,
+      "max_tokens": 192,
+      "license": "Apache-2.0",
+      "description": "230 MB. Best small model for on-phone summary reports (keeps numbers accurate). Slower on the Galaxy A11 (~3.5 s/token); auto-loaded for Report on Android.",
+      "recommended": false
+    },
+    {
+      "id": "smollm2-360m",
+      "name": "SmolLM2 360M Instruct",
+      "file": "/models/SmolLM2-360M-Instruct-Q8_0.gguf",
+      "size_bytes": 386405280,
+      "params": "360M",
+      "quant": "Q8_0",
+      "context": 2048,
+      "max_tokens": 256,
+      "license": "Apache-2.0",
+      "description": "Noticeably smarter and still small. 386 MB download; 2048-token context; best on PCs or 4 GB+ phones.",
+      "recommended": false
+    },
+    {
+      "id": "qwen2.5-0.5b",
+      "name": "Qwen2.5 0.5B Instruct",
+      "file": "/models/Qwen2.5-0.5B-Instruct-Q8_0.gguf",
+      "size_bytes": 531068480,
+      "params": "0.5B",
+      "quant": "Q8_0",
+      "context": 2048,
+      "max_tokens": 192,
+      "license": "Apache-2.0",
+      "description": "Smartest small option: much better at following instructions and reading attached files. 531 MB, 2048-token context; best on PC or 4 GB+ phones.",
+      "recommended": false
+    }
+  ]
+}

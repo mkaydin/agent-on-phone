@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Launcher for the ratatui TUI (builds the Rust binary on first run).
+set -euo pipefail
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BIN="$DIR/tui/target/release/phone-tui"
+if [ ! -x "$BIN" ] || [ -n "${PHONE_TUI_REBUILD:-}" ]; then
+  echo "Building phone-tui (first run)…" >&2
+  (cd "$DIR/tui" && cargo build --release --quiet)
+fi
+export PHONE_ROOT="$DIR"
+exec "$BIN" "$@"

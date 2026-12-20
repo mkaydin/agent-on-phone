@@ -1,0 +1,166 @@
+{
+ "created": "2026-12-19T23:42:37",
+ "profile": "balanced",
+ "device": "R9JNC05FY0J",
+ "model": "SM-A115F",
+ "settings": {
+  "transition_animation_scale": {
+   "old": "1.0",
+   "new": "0.5"
+  },
+  "animator_duration_scale": {
+   "old": null,
+   "new": "0.5"
+  },
+  "ram_expand_size": {
+   "old": "2048",
+   "new": "0"
+  },
+  "cached_apps_freezer": {
+   "old": null,
+   "new": "enabled"
+  }
+ },
+ "packages": [
+  {
+   "pkg": "com.facebook.appmanager",
+   "label": "Facebook App Manager (telemetry; crash-looping)",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.facebook.services",
+   "label": "Facebook Services (background)",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.facebook.system",
+   "label": "Facebook System (installer stub)",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.dti.samsung",
+   "label": "Samsung Diagnostic Tool (telemetry, 4m alarm time)",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.samsung.android.dqagent",
+   "label": "Samsung Diagnostics Agent",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.sec.android.sdhms",
+   "label": "Samsung Device Health Manager (persistent service)",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.samsung.android.lool",
+   "label": "Samsung Device Care",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.samsung.android.sm.policy",
+   "label": "Device Care policy",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.amazon.appmanager",
+   "label": "Amazon App Manager (preinstalled)",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.sec.android.soagent",
+   "label": "Samsung software update agent (2m27s alarm)",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.wssyncmldm",
+   "label": "Samsung FOTA update service",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.samsung.android.app.updatecenter",
+   "label": "Samsung app update centre",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.samsung.android.kidsinstaller",
+   "label": "Samsung Kids installer",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.samsung.android.app.dressroom",
+   "label": "Samsung wallpaper service",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.samsung.android.app.watchmanagerstub",
+   "label": "Galaxy Watch stub (unused)",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.samsung.android.sdm.config",
+   "label": "Samsung SDM config service",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.samsung.android.smartswitchassistant",
+   "label": "Smart Switch assistant",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.android.vending",
+   "label": "Google Play Store",
+   "action": "restrict",
+   "ops": {
+    "RUN_ANY_IN_BACKGROUND": "default",
+    "RUN_IN_BACKGROUND": "default"
+   }
+  },
+  {
+   "pkg": "com.google.android.googlequicksearchbox",
+   "label": "Google app / Assistant",
+   "action": "restrict",
+   "ops": {
+    "RUN_ANY_IN_BACKGROUND": "default",
+    "RUN_IN_BACKGROUND": "default"
+   }
+  },
+  {
+   "pkg": "com.google.android.apps.maps",
+   "label": "Google Maps",
+   "action": "restrict",
+   "ops": {
+    "RUN_ANY_IN_BACKGROUND": "ignore",
+    "RUN_IN_BACKGROUND": "default"
+   }
+  },
+  {
+   "pkg": "com.google.android.youtube",
+   "label": "YouTube",
+   "action": "restrict",
+   "ops": {
+    "RUN_ANY_IN_BACKGROUND": "default",
+    "RUN_IN_BACKGROUND": "default"
+   }
+  },
+  {
+   "pkg": "com.sec.android.app.sbrowser",
+   "label": "Samsung Internet",
+   "action": "restrict",
+   "ops": {
+    "RUN_ANY_IN_BACKGROUND": "default",
+    "RUN_IN_BACKGROUND": "default"
+   }
+  },
+  {
+   "pkg": "com.google.android.projection.gearhead",
+   "label": "Android Auto",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.google.android.apps.restore",
+   "label": "Google Restore (setup only)",
+   "action": "disable"
+  }
+ ]
+}

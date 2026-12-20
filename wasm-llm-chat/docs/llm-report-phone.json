@@ -1,0 +1,69 @@
+{
+ "mem": [
+  [
+   "start",
+   {
+    "availMB": 716,
+    "swapFreeMB": 2597
+   }
+  ],
+  [
+   "end",
+   {
+    "availMB": 481,
+    "swapFreeMB": 2519
+   }
+  ]
+ ],
+ "cards": [
+  "SmolLM2 135M Instruct · Q4_0RecommendedCached in browser",
+  "SmolLM2 135M InstructCached in browser",
+  "SmolLM2 360M Instruct · Q4_0",
+  "SmolLM2 360M Instruct",
+  "Qwen2.5 0.5B Instruct"
+ ],
+ "load": {
+  "left": "SmolLM2 135M Instruct · Q4_0 · Q4_0 · ctx 1024",
+  "right": "CPU worker · WASM SIMD · browser cache",
+  "err": "",
+  "seconds": 2.6
+ },
+ "attach": {
+  "files": 1
+ },
+ "chip": {
+  "name": "sales.csv",
+  "meta": "101 B · 101 chars · included in prompt",
+  "reportDisabled": false
+ },
+ "reportModelLoaded": {
+  "seconds": 8.9,
+  "left": "SmolLM2 360M Instruct · Q4_0 is thinking…",
+  "right": "prefill + decode on device…",
+  "mem": {
+   "availMB": 128,
+   "swapFreeMB": 2406
+  }
+ },
+ "report": {
+  "seconds": 484.5,
+  "reportModelSeconds": 8.9,
+  "user": {
+   "bubble": "Write a summary report.",
+   "meta": "📎 sales.csv · 101 B · LLM summary report · input 44 tokens (table analysis, 2 lines)"
+  },
+  "bubble": "Summary Report — sales.csv\n\n- CSV table with 4 rows and 4 columns: region, revenue, units, growth.\n- Revenue: total 162,900, average 40,725.",
+  "meta": "LLM report · 43 tok · 87 in · 0.1 tok/s · 475.3s · WASM SIMD",
+  "minAvailMB": 142
+ },
+ "restored": {
+  "left": "SmolLM2 135M Instruct · Q4_0 · Q4_0 · ctx 1024",
+  "right": "CPU worker · WASM SIMD · browser cache",
+  "panelHidden": true,
+  "inputDisabled": false,
+  "mem": {
+   "availMB": 486,
+   "swapFreeMB": 2519
+  }
+ }
+}

@@ -1,0 +1,45 @@
+CLEANUP/UI: {"ragNodes":[],"bodyHasRagWords":true,"attachBtn":true,"fileInput":true,"attachRowHidden":true,"genGroups":2,"genLabels":["Creativity","Max reply tokens"]}
+LAYOUT @390: {"w":390,"scrollW":390,"attachRight":53,"sendRight":373,"clearRight":380}
+LAYOUT @360: {"w":360,"scrollW":360,"attachRight":53,"sendRight":343,"clearRight":350}
+LOADED in 1.9s: {"left":"Qwen2.5 0.5B Instruct · Q8_0 · ctx 2048","right":"WebGPU · nvidia lovelace · browser cache","err":"","chips":["Explain WebGPU in two sentences","Write a haiku about a tiny phone","Give me 3 tips to save battery","What is 17 × 24?"]}
+
+ATTACH small: {"rowHidden":false,"name":"file_small.txt","meta":"303 B · 303 chars · included in prompt"}
+
+Q: What is the codename, owner, budget and server in the attached file?
+  user bubble: "What is the codename, owner, budget and server in the attached file?" | user meta: 📎 file_small.txt · 303 B · 303 chars (80 tokens) included in prompt
+  [1.8s] A: The codename is Bluebird, the owner is Ada Lovelace, the budget is 4200 dollars, and the server is atlas-07.
+  meta: 34 tok · 20.1 tok/s · 1.7s · nvidia lovelace
+  .sources elements in DOM: 0
+
+ATTACH large: {"rowHidden":false,"name":"file_large.txt","meta":"27 KB · 26706 chars · included in prompt"}
+
+Q: What is the launch code in the attached file?
+  user bubble: "What is the launch code in the attached file?" | user meta: 📎 file_large.txt · 27 KB · showing first 6991 of 26706 chars (1636 of 1636 tokens — truncated to fit)
+  [3.4s] A: The launch code in the attached file is ALPHA-ONE.
+  meta: 12 tok · 0.9 tok/s · 13.2s · nvidia lovelace
+  .sources elements in DOM: 0
+
+ATTACH small for summarize: {"rowHidden":false,"name":"file_small.txt","meta":"303 B · 303 chars · included in prompt"}
+send with empty input + attachment: {"input":"","sendDisabled":false}
+
+[Summary via empty input] user: {"bubble":"Summarize this file.","meta":"📎 file_small.txt · 303 B · 303 chars (80 tokens) included in prompt"}
+  [1.6s] A: The file contains project details for a bluebird project, including the owner, budget, deadline, server, and location.
+  meta: 24 tok · 16.1 tok/s · 1.5s · nvidia lovelace
+
+ATTACH then remove: {"rowHidden":false,"name":"file_small.txt","meta":"303 B · 303 chars · included in prompt"}
+after remove: {"rowHidden":true,"sendDisabled":true}
+
+Q: What is the capital of France?
+  user bubble: "What is the capital of France?" | user meta: 
+  [0.6s] A: The capital of France is Paris.
+  meta: 7 tok · 13.5 tok/s · 0.5s · nvidia lovelace
+  .sources elements in DOM: 0
+
+Q: And what is 17 times 24?
+  user bubble: "And what is 17 times 24?" | user meta: 
+  [0.8s] A: 17 times 24 is 408.
+  meta: 12 tok · 18.5 tok/s · 0.6s · nvidia lovelace
+  .sources elements in DOM: 0
+
+--- logs ---
+(none)

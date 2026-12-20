@@ -1,0 +1,17 @@
+
+  Applying (3 action(s))…
+  ✔ caches already trimmed (free storage 14.9 GB, 63% free)
+  ✔ am kill-all
+  … dexopt started (this is the slow step; progress every 25 packages)
+    dexopt [25/39] ok=25 failed=0 elapsed 2m 16s
+    dexopt [39/39] ok=39 failed=0 elapsed 5m 31s
+  ✔ dexopt: 39 compiled, 0 failed
+  note: persistent system-UID process still alive (refuses force-stop, package is disabled): com.sec.android.sdhms — gone after reboot
+
+  RESULT
+    Actions OK: 3 · failed: 0 · packages disabled: 0
+    RAM available:  820 MB → 943 MB
+    Swap used:      514 MB → 680 MB
+    Free storage:   14.9 GB → 14.3 GB
+    LRU processes:  25 → 21
+

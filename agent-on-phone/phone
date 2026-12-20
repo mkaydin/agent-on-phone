@@ -1,0 +1,2664 @@
+#!/usr/bin/env python3
+"""
+phone — health checker, error scanner and optimizer for Android phones over ADB.
+Built for (and tested on) a Samsung Galaxy A11 (SM-A115F, Android 12, 2 GB RAM).
+
+Commands:
+  doctor     Full system check: memory, CPU, processes, storage, battery, locks,
+             errors, bloatware and AOT status. Saves a Markdown + JSON report.
+  errors     Deep scan for crashes, ANRs, low-memory kills, dropbox failures and
+             noisy logcat error tags.
+  processes  Live process breakdown (memory, CPU, LRU state, cached processes).
+  locks      Wakelocks, wakeup alarms, doze state, whitelisted apps, D-state I/O.
+  watch      Live monitor: load, CPU, memory, swap, temperature, top consumers.
+  bloat      List disableable/restrictable bloatware and what optimize would do.
+  optimize   Apply reversible performance fixes (animations, bloat, background
+             restrictions, RAM Plus, cache trim, optional dexopt). Creates backup.
+  restore    Undo an optimize run from its backup directory.
+
+No third-party Python modules required. Put platform-tools (adb) in
+./tools/platform-tools/ or have `adb` on PATH, or set ADB=/path/to/adb.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import textwrap
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+REPORTS_DIR = ROOT / "reports"
+BACKUPS_DIR = ROOT / "backups"
+
+shq = shlex.quote
+
+
+# ───────────────────────────── terminal output ─────────────────────────────
+class Ansi:
+    USE_COLOR = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+
+    @classmethod
+    def _c(cls, code: str, text) -> str:
+        return f"\033[{code}m{text}\033[0m" if cls.USE_COLOR else str(text)
+
+
+def bold(t):        return Ansi._c("1", t)
+def dim(t):         return Ansi._c("2", t)
+def red(t):         return Ansi._c("31", t)
+def green(t):       return Ansi._c("32", t)
+def yellow(t):      return Ansi._c("33", t)
+def blue(t):        return Ansi._c("34", t)
+def magenta(t):     return Ansi._c("35", t)
+def cyan(t):        return Ansi._c("36", t)
+def bold_green(t):  return Ansi._c("1;32", t)
+def bold_red(t):    return Ansi._c("1;31", t)
+def bold_yellow(t): return Ansi._c("1;33", t)
+def bold_cyan(t):   return Ansi._c("1;36", t)
+
+
+def section(title: str, width: int = 72):
+    print()
+    print(bold_cyan(f"── {title} " + "─" * max(0, width - len(title) - 4)))
+
+
+def short(s: str, n: int) -> str:
+    s = str(s)
+    return s if len(s) <= n else s[: max(0, n - 1)] + "…"
+
+
+def table(headers, rows, right=(), max_col=None):
+    rows = [[str(c) for c in r] for r in rows]
+    ncol = len(headers)
+    widths = [len(str(h)) for h in headers]
+    for r in rows:
+        for i, cell in enumerate(r[:ncol]):
+            if max_col and i in max_col:
+                cell = short(cell, max_col[i])
+                r[i] = cell
+            widths[i] = max(widths[i], len(cell))
+
+    def line(r):
+        cells = []
+        for i, cell in enumerate(r[:ncol]):
+            cells.append(cell.rjust(widths[i]) if i in right else cell.ljust(widths[i]))
+        return "  ".join(cells).rstrip()
+
+    out = [bold(line([str(h) for h in headers])), dim("  ".join("─" * w for w in widths))]
+    for r in rows:
+        out.append(line(r))
+    return out
+
+
+def wrap(text: str, width: int = 96, indent: str = "         ") -> list[str]:
+    return textwrap.wrap(text, width=width, initial_indent=indent, subsequent_indent=indent) or [indent]
+
+
+# ───────────────────────────── formatting helpers ─────────────────────────────
+def kb_to_mb(kb: float) -> float:
+    return kb / 1024.0
+
+
+def fmt_mb(kb: float) -> str:
+    mb = kb / 1024.0
+    if abs(mb) >= 1024:
+        return f"{mb / 1024:.1f} GB"
+    return f"{mb:.0f} MB"
+
+
+def fmt_bytes(b: float) -> str:
+    b = float(b or 0)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if abs(b) < 1024 or unit == "TB":
+            return f"{b:.1f} {unit}" if unit != "B" else f"{b:.0f} B"
+        b /= 1024.0
+    return f"{b:.1f} TB"
+
+
+def fmt_secs(sec: float) -> str:
+    sec = float(sec or 0)
+    if sec < 1:
+        return f"{sec * 1000:.0f}ms"
+    if sec < 60:
+        return f"{sec:.1f}s"
+    if sec < 3600:
+        m, s = divmod(int(round(sec)), 60)
+        return f"{m}m {s:02d}s"
+    if sec < 86400:
+        h, rem = divmod(int(round(sec)), 3600)
+        m = rem // 60
+        return f"{h}h {m:02d}m"
+    d, rem = divmod(int(round(sec)), 86400)
+    return f"{d}d {rem // 3600}h"
+
+
+def fmt_uptime(sec: float) -> str:
+    sec = int(sec)
+    d, sec = divmod(sec, 86400)
+    h, sec = divmod(sec, 3600)
+    m = sec // 60
+    if d:
+        return f"{d}d {h}h {m:02d}m"
+    return f"{h}h {m:02d}m"
+
+
+def parse_duration(s: str) -> float:
+    """Parse '1h 2m 3s 4ms', '20m 30s 948ms', '554ms' → seconds."""
+    total = 0.0
+    for num, unit in re.findall(r"(\d+(?:\.\d+)?)(ms|d|h|m|s)", s or ""):
+        n = float(num)
+        total += n * {"ms": 0.001, "s": 1, "m": 60, "h": 3600, "d": 86400}[unit]
+    return total
+
+
+def severity_style(sev: str) -> str:
+    return {
+        "CRIT": bold_red("CRIT"),
+        "WARN": bold_yellow("WARN"),
+        "INFO": bold_cyan("INFO"),
+        "OK": bold_green(" OK "),
+    }.get(sev, sev)
+
+
+# ───────────────────────────── ADB layer ─────────────────────────────
+class PhoneError(RuntimeError):
+    pass
+
+
+def find_adb() -> str:
+    for cand in (os.environ.get("ADB"), str(ROOT / "tools" / "platform-tools" / "adb"), shutil.which("adb")):
+        if cand and Path(cand).exists():
+            return cand
+    raise PhoneError(
+        "adb not found. Put Android platform-tools in ./tools/platform-tools/ "
+        "or set ADB=/path/to/adb."
+    )
+
+
+class Device:
+    def __init__(self, adb: str, serial: str):
+        self.adb = adb
+        self.serial = serial
+
+    def run(self, args, timeout=120):
+        cmd = [self.adb, "-s", self.serial] + list(args)
+        try:
+            p = subprocess.run(cmd, capture_output=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise PhoneError(f"adb command timed out after {timeout}s: {' '.join(args)[:120]}")
+        except FileNotFoundError:
+            raise PhoneError(f"adb binary not found: {self.adb}")
+        out = p.stdout.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
+        err = p.stderr.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
+        return p.returncode, out, err
+
+    def shell(self, command: str, timeout=120) -> str:
+        rc, out, err = self.run(["shell", command], timeout=timeout)
+        if not out.strip() and err.strip() and rc != 0:
+            raise PhoneError(err.strip().splitlines()[-1])
+        low = err.lower()
+        if any(x in low for x in ("device offline", "no devices", "device not found", "closed")):
+            if not out.strip():
+                raise PhoneError(err.strip())
+        return out
+
+    def shell_ok(self, command: str, timeout=120):
+        rc, out, err = self.run(["shell", command], timeout=timeout)
+        return rc == 0, (out + err).strip()
+
+
+def connect(serial: str | None = None) -> Device:
+    adb = find_adb()
+    try:
+        cp = subprocess.run([adb, "devices", "-l"], capture_output=True, text=True, timeout=30)
+    except Exception as e:
+        raise PhoneError(f"Could not run adb: {e}")
+    devices = []
+    for line in cp.stdout.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) >= 2 and parts[1] in ("device", "unauthorized", "offline", "recovery", "sideload", "no"):
+            model = ""
+            for p in parts:
+                if p.startswith("model:"):
+                    model = p.split(":", 1)[1]
+            devices.append((parts[0], parts[1], model))
+
+    target = serial or os.environ.get("ANDROID_SERIAL")
+    chosen = None
+    if target:
+        for d in devices:
+            if d[0] == target:
+                chosen = d
+                break
+        if not chosen:
+            raise PhoneError(f"Device {target} not found. Connected: {[d[0] for d in devices] or 'none'}")
+    else:
+        ready = [d for d in devices if d[1] == "device"]
+        samsung = [d for d in ready if d[2].upper().startswith("SM_A115") or d[2] == ""]
+        if len(ready) == 1:
+            chosen = ready[0]
+        elif len(ready) > 1:
+            chosen = samsung[0] if samsung else sorted(ready)[0]
+            print(dim(f"Multiple devices connected; using {chosen[0]} ({chosen[2]}). Override with --serial."))
+        elif devices:
+            d = devices[0]
+            if d[1] == "unauthorized":
+                raise PhoneError(
+                    "Phone is connected but not authorized for USB debugging.\n"
+                    "Unlock the phone and tap 'Allow' on the 'Allow USB debugging?' dialog "
+                    "(tick 'Always allow from this computer'), then re-run."
+                )
+            raise PhoneError(f"Phone {d[0]} is in state '{d[1]}'. Reconnect the USB cable / unlock the phone.")
+        else:
+            raise PhoneError(
+                "No phone found via ADB.\n"
+                "  • Is USB debugging enabled? (Settings → About phone → Software information →"
+                " tap 'Build number' 7×, then Developer options → USB debugging)\n"
+                "  • Try a different USB cable/port (data cable, not charge-only)."
+            )
+
+    if chosen[1] != "device":
+        raise PhoneError(f"Device {chosen[0]} is '{chosen[1]}'. Unlock the phone / accept the debugging prompt.")
+    return Device(adb, chosen[0])
+
+
+# ───────────────────────────── parsers ─────────────────────────────
+LINE_RE = re.compile(r"^(\d\d-\d\d)\s+(\d\d:\d\d:\d\d\.\d+)\s+(\d+)\s+(\d+)\s+([VDIWEF])\s+(.*?)\s*:\s?(.*)$")
+EVENT_RE = re.compile(r"^(\d\d-\d\d)\s+(\d\d:\d\d:\d\d\.\d+)\s+(\d+)\s+(\d+)\s+([VDIWEF])\s+(\S+)\s*:\s*(.*)$")
+
+NOISE_TAGS = {
+    "IndicatorGardenAlgorithmBasicCutout", "libperflog", "pageboostd", "TaskStackListenerAbstract",
+    "libprocessgroup", "PowerUI.Notification", "PhoneInterfaceManager", "AccessibilityManager",
+    "HYPER-HAL", "Watchdog", "OpenGLRenderer", "FeatureUtil", "mm-camera", "HBD",
+}
+NOISE_TAG_PREFIXES = ("ANDR-PERF",)
+NOISE_MSG_RE = re.compile(
+    r"No UICC|set_timerslack_ns write failed|socket_local_client fail|Received HALT command|"
+    r"ISehThermal::getService\(\) fail|NOT MATCH !!!!|Perflock resource|Failed to update node|"
+    r"Couldn't Open Sysfs|^!@Sync|destroySurfaces|getCarrierPrivilegeStatusForUid|"
+    r"statx failed for /system/fonts|Previous channel \{0\} was garbage collected|"
+    r"It's not ldb file|LCF ADD:num_pairs|is restricted by 1000$"
+)
+NOISE_MSG_RE = re.compile(NOISE_MSG_RE.pattern)
+
+
+def is_noise(tag: str, msg: str) -> bool:
+    if tag in NOISE_TAGS:
+        return True
+    if any(tag.startswith(px) for px in NOISE_TAG_PREFIXES):
+        return True
+    return bool(NOISE_MSG_RE.search(msg or ""))
+
+
+EXIT_REASONS = {
+    1: "EXIT_SELF", 2: "SIGNALED", 3: "LOW_MEMORY", 4: "CRASH", 5: "NATIVE_CRASH", 6: "ANR",
+    7: "INITIALIZATION_FAILURE", 8: "PERMISSION_CHANGE", 9: "USER_REQUESTED", 10: "USER_STOPPED",
+    11: "DEPENDENCY_DIED", 12: "OTHER", 13: "OTHER_KILLS_BY_SYSTEM", 14: "FREEZER", 15: "PACKAGE_STATE_CHANGE", 16: "PACKAGE_UPDATED",
+}
+BAD_EXIT_CODES = {2, 3, 4, 5, 6, 7, 11}
+
+SETTING_KEYS = [
+    "window_animation_scale", "transition_animation_scale", "animator_duration_scale",
+    "ram_expand_size", "cached_apps_freezer", "low_power", "wifi_scan_always_enabled",
+    "ble_scan_always_enabled",
+]
+
+
+def parse_meminfo(text: str) -> dict:
+    d = {}
+    for line in text.splitlines():
+        m = re.match(r"^(\w+):\s+(\d+)", line)
+        if m:
+            d[m.group(1)] = int(m.group(2))
+    if "MemTotal" not in d:
+        return d
+    total = d["MemTotal"]
+    d["avail"] = d.get("MemAvailable", d.get("MemFree", 0))
+    d["avail_pct"] = 100.0 * d["avail"] / total if total else 0.0
+    d["swap_total"] = d.get("SwapTotal", 0)
+    d["swap_free"] = d.get("SwapFree", 0)
+    d["swap_used"] = max(0, d["swap_total"] - d["swap_free"])
+    d["swap_pct"] = 100.0 * d["swap_used"] / d["swap_total"] if d["swap_total"] else 0.0
+    return d
+
+
+def parse_battery(text: str) -> dict:
+    d = {}
+    for line in text.splitlines():
+        m = re.match(r"^\s*([A-Za-z][A-Za-z ]*?):\s*(.*)$", line)
+        if m:
+            d[m.group(1).strip()] = m.group(2).strip()
+
+    def gi(k, default=0):
+        try:
+            return int(float(d.get(k, default)))
+        except (ValueError, TypeError):
+            return default
+
+    status = gi("status")
+    health = gi("health")
+    d_out = dict(
+        level=gi("level"), scale=gi("scale", 100), temp_c=gi("temperature") / 10.0,
+        voltage_mv=gi("voltage"), status=status, health=health,
+        status_text={1: "unknown", 2: "charging", 3: "discharging", 4: "not charging", 5: "full"}.get(status, "?"),
+        health_text={1: "unknown", 2: "good", 3: "overheat", 4: "dead", 5: "over voltage", 6: "failure", 7: "cold"}.get(health, "?"),
+        ac=d.get("AC powered") == "true", usb=d.get("USB powered") == "true",
+        wireless=d.get("Wireless powered") == "true", tech=d.get("technology", ""),
+        current_ma=round(gi("current now") / 1000.0),
+    )
+    return d_out
+
+
+class Phone:
+    """Collects and caches device data for one snapshot."""
+
+    def __init__(self, dev: Device):
+        self.dev = dev
+        self._cache: dict = {}
+        self._locks = defaultdict(threading.Lock)
+
+    def _get(self, key, fn):
+        with self._locks[key]:
+            if key not in self._cache:
+                self._cache[key] = fn()
+            return self._cache[key]
+
+    # ---- basic ----
+    def props(self) -> dict:
+        def load():
+            out = self.dev.shell("getprop")
+            d = {}
+            for line in out.splitlines():
+                m = re.match(r"^\[(.+?)\]: \[(.*)\]$", line.strip())
+                if m:
+                    d[m.group(1)] = m.group(2)
+            return d
+        return self._get("props", load)
+
+    def prop(self, key: str, default: str = "") -> str:
+        return self.props().get(key, default)
+
+    def uptime(self) -> float:
+        def load():
+            out = self.dev.shell("cat /proc/uptime")
+            return float(out.split()[0])
+        return self._get("uptime", load)
+
+    def device_now(self) -> datetime:
+        def load():
+            out = self.dev.shell("date '+%Y-%m-%d %H:%M:%S'").strip()
+            try:
+                return datetime.strptime(out[:19], "%Y-%m-%d %H:%M:%S")
+            except ValueError:
+                return datetime.now()
+        return self._get("now", load)
+
+    def loadavg(self) -> dict:
+        def load():
+            p = self.dev.shell("cat /proc/loadavg").split()
+            run, total = p[3].split("/")
+            return dict(load1=float(p[0]), load5=float(p[1]), load15=float(p[2]), runnable=int(run), tasks=int(total))
+        return self._get("loadavg", load)
+
+    def ncpu(self) -> int:
+        def load():
+            out = self.dev.shell("cat /proc/stat | grep -c '^cpu[0-9]'")
+            try:
+                return int(out.strip())
+            except ValueError:
+                return 8
+        return self._get("ncpu", load)
+
+    def cpu_busy(self, interval: float = 0.4) -> float:
+        def sample():
+            out = self.dev.shell("grep '^cpu ' /proc/stat")
+            vals = [int(x) for x in out.split()[1:9]]
+            idle = vals[3] + (vals[4] if len(vals) > 4 else 0)
+            return sum(vals), idle
+
+        t1, i1 = sample()
+        time.sleep(interval)
+        t2, i2 = sample()
+        dt, di = t2 - t1, i2 - i1
+        return 100.0 * (1.0 - di / dt) if dt > 0 else 0.0
+
+    def meminfo(self) -> dict:
+        return self._get("meminfo", lambda: parse_meminfo(self.dev.shell("cat /proc/meminfo")))
+
+    def battery(self) -> dict:
+        return self._get("battery", lambda: parse_battery(self.dev.shell("dumpsys battery")))
+
+    def zram(self) -> dict:
+        """Read zram0 stats from /sys (fast; replaces slow `dumpsys meminfo`)."""
+        def load():
+            out = self.dev.shell(
+                "echo @@MM; cat /sys/block/zram0/mm_stat 2>/dev/null; echo @@DS; cat /sys/block/zram0/disksize 2>/dev/null"
+            )
+            mm, ds = "", ""
+            if "@@DS" in out:
+                mm, ds = out.split("@@DS", 1)
+                mm = mm.replace("@@MM", "")
+            vals = []
+            for token in mm.split():
+                try:
+                    vals.append(int(token))
+                except ValueError:
+                    pass
+            try:
+                disksize = int(ds.strip().splitlines()[0]) if ds.strip() else 0
+            except (ValueError, IndexError):
+                disksize = 0
+            return dict(
+                orig_kb=vals[0] / 1024 if len(vals) > 0 else 0,
+                compr_kb=vals[1] / 1024 if len(vals) > 1 else 0,
+                phys_kb=vals[2] / 1024 if len(vals) > 2 else 0,
+                disksize_kb=disksize / 1024,
+            )
+        return self._get("zram", load)
+
+    # ---- dumpsys ----
+    def cpuinfo(self) -> dict:
+        def load():
+            out = self.dev.shell("dumpsys cpuinfo")
+            load_t = None
+            procs = []
+            for line in out.splitlines():
+                m = re.match(r"^Load:\s*([\d.]+)\s*/\s*([\d.]+)\s*/\s*([\d.]+)", line.strip())
+                if m:
+                    load_t = tuple(float(x) for x in m.groups())
+                    continue
+                m = re.match(r"^\s*([\d.]+)%\s+(\d+)/(.+?):\s*(.*)$", line)
+                if m:
+                    detail = m.group(4)
+                    um = re.search(r"([\d.]+)% user", detail)
+                    km = re.search(r"([\d.]+)% kernel", detail)
+                    procs.append(dict(
+                        pct=float(m.group(1)), pid=int(m.group(2)), name=m.group(3).strip(),
+                        user=float(um.group(1)) if um else None,
+                        kernel=float(km.group(1)) if km else None,
+                    ))
+            procs.sort(key=lambda p: p["pct"], reverse=True)
+            return dict(load=load_t, procs=procs)
+        return self._get("cpuinfo", load)
+
+    def mem_summary(self) -> dict:
+        def load():
+            out = self.dev.shell("dumpsys meminfo")
+            d = dict(total_kb=0, free_kb=0, used_kb=0, lost_kb=0, zram_phys_kb=0, zram_swap_kb=0,
+                     zram_total_kb=0, top_rss=[])
+            m = re.search(r"Total RAM:\s*([\d,]+)K", out)
+            if m:
+                d["total_kb"] = int(m.group(1).replace(",", ""))
+            m = re.search(r"Free RAM:\s*([\d,]+)K", out)
+            if m:
+                d["free_kb"] = int(m.group(1).replace(",", ""))
+            m = re.search(r"Used RAM:\s*([\d,]+)K", out)
+            if m:
+                d["used_kb"] = int(m.group(1).replace(",", ""))
+            m = re.search(r"Lost RAM:\s*([\d,]+)K", out)
+            if m:
+                d["lost_kb"] = int(m.group(1).replace(",", ""))
+            m = re.search(r"ZRAM:\s*([\d,]+)K physical used for\s*([\d,]+)K in swap \(([\d,]+)K total swap\)", out)
+            if m:
+                d["zram_phys_kb"] = int(m.group(1).replace(",", ""))
+                d["zram_swap_kb"] = int(m.group(2).replace(",", ""))
+                d["zram_total_kb"] = int(m.group(3).replace(",", ""))
+            in_rss = False
+            for line in out.splitlines():
+                if line.startswith("Total RSS by process:"):
+                    in_rss = True
+                    continue
+                if in_rss:
+                    if not line.strip():
+                        break
+                    m = re.match(r"^\s*([\d,]+)K:\s+(.+?)\s+\(pid\s+(\d+)", line)
+                    if m:
+                        d["top_rss"].append(dict(rss_kb=int(m.group(1).replace(",", "")), name=m.group(2).strip(), pid=int(m.group(3))))
+            return d
+        return self._get("mem_summary", load)
+
+    def ps(self) -> list:
+        def load():
+            out = self.dev.shell("ps -A -o PID,PPID,USER,RSS,VSZ,STAT,NAME")
+            rows = []
+            for line in out.splitlines()[1:]:
+                parts = line.split(None, 6)
+                if len(parts) < 7 or not parts[0].isdigit():
+                    continue
+                try:
+                    rows.append(dict(
+                        pid=int(parts[0]), ppid=int(parts[1]), user=parts[2], rss=int(parts[3]),
+                        vsz=int(parts[4]), stat=parts[5], name=parts[6].strip(),
+                    ))
+                except ValueError:
+                    continue
+            return rows
+        return self._get("ps", load)
+
+    def lru(self) -> list:
+        def load():
+            out = self.dev.shell("dumpsys activity lru")
+            rows = []
+            pat = re.compile(r"^\s*#\s*(\d+):\s+(\S+)\s+(\S+)\s+(\S+)\s+(\d+):(\S+?)/(\S+)(?:\s+(.*))?$")
+            for line in out.splitlines():
+                m = pat.match(line)
+                if m:
+                    rows.append(dict(
+                        idx=int(m.group(1)), state=m.group(2), adj=m.group(3), flags=m.group(4),
+                        pid=int(m.group(5)), name=m.group(6), uid=m.group(7), extra=(m.group(8) or "").strip(),
+                    ))
+            return rows
+        return self._get("lru", load)
+
+    def thermal(self) -> int | None:
+        def load():
+            out = self.dev.shell("dumpsys thermalservice")
+            m = re.search(r"Thermal Status:\s*(\d+)", out)
+            return int(m.group(1)) if m else None
+        return self._get("thermal", load)
+
+    def diskstats(self) -> dict:
+        def load():
+            out = self.dev.shell("dumpsys diskstats", timeout=60)
+            d = dict(data_free_kb=0, data_total_kb=0, app_size=0, app_data_size=0, app_cache_size=0,
+                     photos=0, videos=0, audio=0, downloads=0, system_size=0, other=0, packages=[])
+            lines = out.splitlines()
+            for line in lines:
+                m = re.match(r"^Data-Free:\s*(\d+)K\s*/\s*(\d+)K total", line)
+                if m:
+                    d["data_free_kb"] = int(m.group(1))
+                    d["data_total_kb"] = int(m.group(2))
+                    continue
+                m = re.match(r"^([A-Za-z][A-Za-z ]*?):\s*(.*)$", line)
+                if not m:
+                    continue
+                key, val = m.group(1).strip(), m.group(2).strip()
+                simple = {
+                    "App Size": "app_size", "App Data Size": "app_data_size", "App Cache Size": "app_cache_size",
+                    "Photos Size": "photos", "Videos Size": "videos", "Audio Size": "audio",
+                    "Downloads Size": "downloads", "System Size": "system_size", "Other Size": "other",
+                }
+                if key in simple:
+                    try:
+                        d[simple[key]] = int(val)
+                    except ValueError:
+                        pass
+            # Package arrays (JSON)
+            keys = {}
+            for line in lines:
+                for label in ("Package Names", "App Sizes", "App Data Sizes", "Cache Sizes"):
+                    if line.startswith(label + ":"):
+                        payload = line.split(":", 1)[1].strip()
+                        try:
+                            keys[label] = json.loads(payload)
+                        except Exception:
+                            keys[label] = []
+            names = keys.get("Package Names", [])
+            apps = keys.get("App Sizes", [])
+            datas = keys.get("App Data Sizes", [])
+            caches = keys.get("Cache Sizes", [])
+            for i, name in enumerate(names):
+                d["packages"].append(dict(
+                    pkg=name,
+                    app=apps[i] if i < len(apps) else 0,
+                    data=datas[i] if i < len(datas) else 0,
+                    cache=caches[i] if i < len(caches) else 0,
+                ))
+            return d
+        return self._get("diskstats", load)
+
+    def sdcard_dirs(self) -> list:
+        def load():
+            out = self.dev.shell("du -sk /sdcard/* 2>/dev/null | sort -rn | head -12")
+            rows = []
+            for line in out.splitlines():
+                parts = line.split(None, 1)
+                if len(parts) == 2 and parts[0].isdigit():
+                    rows.append((int(parts[0]), parts[1].strip()))
+            return rows
+        return self._get("sdcard_dirs", load)
+
+    def settings(self) -> dict:
+        def load():
+            keys = " ".join(SETTING_KEYS)
+            cmd = f"for k in {keys}; do printf '%s=' \"$k\"; settings get global \"$k\"; done"
+            out = self.dev.shell(cmd)
+            d = {}
+            for line in out.splitlines():
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    v = v.strip()
+                    d[k.strip()] = None if v in ("null", "") else v
+            return d
+        return self._get("settings", load)
+
+    def packages(self) -> dict:
+        def load():
+            uids = {}
+            uid_map = defaultdict(list)
+            out = self.dev.shell("pm list packages -U")
+            for line in out.splitlines():
+                m = re.match(r"^package:(\S+)\s+uid:(\d+)", line.strip())
+                if m:
+                    pkg, uid = m.group(1), int(m.group(2))
+                    uids[pkg] = uid
+                    uid_map[uid].append(pkg)
+            all_pkgs = set(uids.keys())
+            third = {l.strip()[8:] for l in self.dev.shell("pm list packages -3").splitlines() if l.startswith("package:")}
+            disabled = {l.strip()[8:] for l in self.dev.shell("pm list packages -d").splitlines() if l.startswith("package:")}
+            system = {l.strip()[8:] for l in self.dev.shell("pm list packages -s").splitlines() if l.startswith("package:")}
+            return dict(uids=uids, uid_map=dict(uid_map), all=all_pkgs, third=third, disabled=disabled, system=system)
+        return self._get("packages", load)
+
+    def uid_label(self, uid_s) -> str:
+        uid_s = str(uid_s)
+        if uid_s.isdigit():
+            uid = int(uid_s)
+        else:
+            m = re.match(r"u(\d+)a(\d+)", uid_s)
+            if m:
+                uid = int(m.group(1)) * 100000 + 10000 + int(m.group(2))
+            else:
+                return uid_s
+        pkgs = self.packages()["uid_map"].get(uid, [])
+        if not pkgs:
+            return f"uid {uid}"
+        ps_names = set()
+        for r in self.ps():
+            name = r["name"]
+            if ":" in name:
+                name = name.split(":", 1)[0]
+            ps_names.add(name)
+        both = [p for p in pkgs if p in ps_names]
+        pool = both or pkgs
+        return sorted(pool, key=lambda s: (s.count("."), len(s)))[0]
+
+    # ---- dexopt ----
+    def dexopt(self) -> dict:
+        def load():
+            out = self.dev.shell("dumpsys package dexopt", timeout=60)
+            counts = Counter(re.findall(r"\[status=([a-zA-Z-]+)\]", out))
+            pkg_status = {}
+            cur = None
+            for line in out.splitlines():
+                m = re.match(r"^\s{2}\[([\w.]+)\]\s*$", line)
+                if m:
+                    cur = m.group(1)
+                    continue
+                if cur:
+                    sm = re.search(r"\[status=([a-zA-Z-]+)\]", line)
+                    if sm and cur not in pkg_status:
+                        pkg_status[cur] = sm.group(1)
+            return dict(counts=dict(counts), pkg_status=pkg_status, total=sum(counts.values()))
+        return self._get("dexopt", load)
+
+    # ---- batterystats / alarms / doze ----
+    def batterystats(self) -> str:
+        return self._get("batterystats", lambda: self.dev.shell("dumpsys batterystats --charged", timeout=120))
+
+    def locks(self) -> dict:
+        def load():
+            power = self.dev.shell("dumpsys power")
+            idle = self.dev.shell("dumpsys deviceidle")
+            alarm = self.dev.shell("dumpsys alarm")
+            wl_out = self.dev.shell("dumpsys deviceidle whitelist")
+            bs = self.batterystats()
+
+            d = dict(wakefulness="?", wake_locks_active=[], doze_state="?", light_state="?",
+                     charging=None, screen_on=None, deep_enabled=None, light_enabled=None,
+                     wake_locks=[], alarms=[], whitelist=[], battery_period="")
+            m = re.search(r"mWakefulness=(\w+)", power)
+            if m:
+                d["wakefulness"] = m.group(1)
+            m = re.search(r"Wake Locks: size=(\d+)\s*\n((?:[ \t]+.+\n?)*)", power)
+            if m and int(m.group(1)) > 0:
+                for l in m.group(2).splitlines():
+                    l = l.strip()
+                    if l and not l.startswith("Suspend Blockers") and not l.startswith("Wake Locks"):
+                        d["wake_locks_active"].append(l)
+            m = re.search(r"mState=(\S+)\s+mLightState=(\S+)", idle)
+            if m:
+                d["doze_state"], d["light_state"] = m.group(1), m.group(2)
+            m = re.search(r"mCharging=(\w+)", idle)
+            if m:
+                d["charging"] = m.group(1) == "true"
+            m = re.search(r"mScreenOn=(\w+)", idle)
+            if m:
+                d["screen_on"] = m.group(1) == "true"
+            m = re.search(r"mLightEnabled=(\w+)\s+mDeepEnabled=(\w+)", idle)
+            if m:
+                d["light_enabled"], d["deep_enabled"] = m.group(1) == "true", m.group(2) == "true"
+
+            m = re.search(r"Time on battery:\s*([^(]+?)\s*\(", bs)
+            if m:
+                d["battery_period"] = m.group(1).strip()
+
+            for line in bs.splitlines():
+                if line.startswith("  Wake lock "):
+                    m = re.match(r"^  Wake lock (\S+) (.+?): (.+?) \((\d+) times\)", line)
+                    if m:
+                        secs = parse_duration(m.group(3))
+                        if secs > 0.05:
+                            d["wake_locks"].append(dict(
+                                uid=m.group(1), name=m.group(2), seconds=secs, count=int(m.group(4)),
+                                pkg=self.uid_label(m.group(1)),
+                            ))
+
+            in_stats = False
+            for line in alarm.splitlines():
+                if line.strip() == "Alarm Stats:":
+                    in_stats = True
+                    continue
+                if in_stats:
+                    if re.match(r"^  [A-Z][A-Za-z ]+:\s*$", line) and line.strip() != "Alarm Stats:":
+                        break
+                    m = re.match(r"^  (\S+?):(\S+) \+((?:\d+(?:ms|d|h|m|s)\s*)+) running, (\d+) wakeups:", line)
+                    if m:
+                        d["alarms"].append(dict(
+                            uid=m.group(1), pkg=m.group(2), seconds=parse_duration(m.group(3)),
+                            wakeups=int(m.group(4)),
+                        ))
+
+            for line in wl_out.splitlines():
+                parts = line.strip().split(",")
+                if len(parts) == 3 and parts[0] in ("system", "user"):
+                    d["whitelist"].append(dict(kind=parts[0], pkg=parts[1], uid=parts[2]))
+            return d
+        return self._get("locks", load)
+
+    def battery_health(self) -> dict:
+        def load():
+            bs = self.batterystats()
+            est = learned = None
+            m = re.search(r"Estimated battery capacity:\s*([\d.]+)\s*mAh", bs)
+            if m:
+                est = float(m.group(1))
+            m = re.search(r"Last learned battery capacity:\s*([\d.]+)\s*mAh", bs)
+            if m:
+                learned = float(m.group(1))
+            pct = (100.0 * est / learned) if (est and learned) else None
+            return dict(estimated_mah=est, learned_mah=learned, pct=pct)
+        return self._get("battery_health", load)
+
+    # ---- exit info ----
+    def exit_info(self) -> list:
+        def load():
+            out = self.dev.shell("dumpsys activity exit-info", timeout=120)
+            packages = []
+            cur_pkg = None
+            cur_uid = None
+            cur = None
+            exits = []
+
+            def flush_cur():
+                nonlocal cur
+                if cur is not None:
+                    exits.append(cur)
+                    cur = None
+
+            def flush_pkg():
+                nonlocal cur_pkg, exits
+                flush_cur()
+                if cur_pkg:
+                    packages.append(dict(pkg=cur_pkg, uid=cur_uid, exits=exits))
+                exits = []
+
+            for line in out.splitlines():
+                m = re.match(r"^  package: (.+)$", line)
+                if m:
+                    flush_pkg()
+                    cur_pkg = m.group(1).strip()
+                    cur_uid = None
+                    continue
+                m = re.match(r"^\s+Historical Process Exit for uid=(\d+)", line)
+                if m:
+                    cur_uid = int(m.group(1))
+                    continue
+                if re.match(r"^\s+ApplicationExitInfo #\d+:", line):
+                    flush_cur()
+                    cur = {}
+                    continue
+                if cur is not None:
+                    m = re.match(r"^\s+(\w+)=(.*)$", line)
+                    if m:
+                        k, v = m.group(1), m.group(2).strip()
+                        cur[k] = v
+                        if k == "reason":
+                            rm = re.match(r"(\d+)\s*\((.*)\)", v)
+                            if rm:
+                                cur["reason_code"] = int(rm.group(1))
+                                cur["reason_text"] = rm.group(2)
+            flush_pkg()
+            return packages
+        return self._get("exit_info", load)
+
+    def recent_exits(self, hours: float = 48.0) -> dict:
+        def load():
+            now = self.device_now()
+            crashes = []   # (pkg, ts, reason, subreason, description)
+            lmk = []
+            for block in self.exit_info():
+                pkg = block["pkg"]
+                for ex in block["exits"]:
+                    ts_s = ex.get("timestamp", "")
+                    try:
+                        ts = datetime.strptime(ts_s[:26], "%Y-%m-%d %H:%M:%S.%f") if "." in ts_s else datetime.strptime(ts_s[:19], "%Y-%m-%d %H:%M:%S")
+                    except ValueError:
+                        continue
+                    age_h = (now - ts).total_seconds() / 3600.0
+                    code = ex.get("reason_code")
+                    if code is None:
+                        continue
+                    item = dict(pkg=pkg, ts=ts_s, code=code, reason=ex.get("reason_text", EXIT_REASONS.get(code, str(code))),
+                                subreason=ex.get("subreason", ""), description=ex.get("description", "null"), age_h=age_h)
+                    if code in (3, 13) and age_h <= 6:
+                        lmk.append(item)
+                    if code in BAD_EXIT_CODES and age_h <= hours:
+                        crashes.append(item)
+            crashes.sort(key=lambda x: x["ts"], reverse=True)
+            lmk.sort(key=lambda x: x["ts"], reverse=True)
+            return dict(crashes=crashes, lmk=lmk, now=now)
+        return self._get("recent_exits", load)
+
+    # ---- dropbox ----
+    def dropbox(self) -> list:
+        def load():
+            out = self.dev.shell("dumpsys dropbox", timeout=60)
+            entries = []
+            for line in out.splitlines():
+                m = re.match(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (\S+) \((.*?)\)$", line.strip())
+                if m:
+                    entries.append(dict(time=m.group(1), tag=m.group(2), meta=m.group(3)))
+            return entries
+        return self._get("dropbox", load)
+
+    def dropbox_subjects(self, tag: str, limit: int = 8) -> list:
+        def load():
+            out = self.dev.shell(f"dumpsys dropbox --print {shq(tag)}", timeout=60)
+            subs = []
+            cur_time = None
+            for line in out.splitlines():
+                m = re.match(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) \S+ \(", line.strip())
+                if m:
+                    cur_time = m.group(1)
+                    continue
+                if line.startswith("Subject: "):
+                    subs.append(dict(time=cur_time, subject=line[len("Subject: "):].strip()[:160]))
+            return subs[-limit:]
+        return self._get("dropbox_subj_" + tag, load)
+
+    # ---- errors ----
+    def errors(self) -> dict:
+        def load():
+            raw = self.dev.shell("logcat -d -b main -b system -b crash -v threadtime '*:E'", timeout=180)
+            raw_events = self.dev.shell("logcat -d -b events -v threadtime -s am_crash am_anr am_kill am_low_memory", timeout=120)
+            lines = raw.splitlines()
+            tag_stats = {}       # (level, tag) -> dict
+            fatal_blocks = []
+            native_crashes = []
+            anr_lines = []
+
+            i = 0
+            while i < len(lines):
+                line = lines[i]
+                m = LINE_RE.match(line)
+                if m:
+                    lvl, tag, msg = m.group(5), m.group(6).strip(), m.group(7)
+                    if lvl in "EF":
+                        key = (lvl, tag)
+                        st = tag_stats.get(key)
+                        noise = is_noise(tag, msg)
+                        if st is None:
+                            st = tag_stats[key] = dict(level=lvl, tag=tag, count=0, noise=0, sample=short(msg, 150),
+                                                       last=m.group(2), is_noise=noise)
+                        st["count"] += 1
+                        if noise:
+                            st["noise"] += 1
+                        st["last"] = m.group(2)
+                if "FATAL EXCEPTION" in line:
+                    ts = line[:18]
+                    block = lines[i: i + 14]
+                    proc = "?"
+                    exc = ""
+                    caused = ""
+                    for b in block[1:]:
+                        bm = LINE_RE.match(b)
+                        if bm:
+                            bmsg = bm.group(7).strip()
+                        else:
+                            bmsg = b.strip()
+                        if bmsg.startswith("Process:") and proc == "?":
+                            proc = bmsg.split("Process:", 1)[1].split(", PID")[0].strip()
+                        elif bmsg.startswith("Caused by:"):
+                            caused = bmsg[:180]
+                        elif not exc and bmsg and not bmsg.startswith("Process:") and not bmsg.startswith("PID:") \
+                                and not bmsg.startswith("at ") and not bmsg.startswith("..."):
+                            exc = bmsg[:200]
+                    fatal_blocks.append(dict(time=ts, process=proc, exception=exc, caused=caused))
+                    i += 8
+                    continue
+                if "Fatal signal" in line:
+                    fm = re.search(r"Fatal signal (\d+) \(([^)]+)\)(?:, code (-?\d+))?.*?in tid \d+ \(([^)]+)\), pid \d+ \(([^)]+)\)", line)
+                    if fm:
+                        native_crashes.append(dict(time=line[:18], signal=int(fm.group(1)), name=fm.group(2),
+                                                   name2=fm.group(3) or "", code=fm.group(3) or "", proc=fm.group(5)))
+                if "ANR in " in line and "logcat" not in line:
+                    anr_lines.append(short(line.strip(), 170))
+                i += 1
+
+            fatal_groups = {}
+            for f in fatal_blocks:
+                key = (f["process"], f["exception"].split(":")[0].strip() or f["exception"])
+                g = fatal_groups.get(key)
+                if g is None:
+                    g = fatal_groups[key] = dict(process=f["process"], exception=f["exception"], caused=f["caused"],
+                                                 count=0, last=f["time"])
+                g["count"] += 1
+                g["last"] = f["time"]
+                if f["caused"] and not g["caused"]:
+                    g["caused"] = f["caused"]
+
+            native_groups = {}
+            for n in native_crashes:
+                key = (n["name"], n["proc"])
+                g = native_groups.get(key)
+                if g is None:
+                    g = native_groups[key] = dict(name=n["name"], proc=n["proc"], count=0, last=n["time"])
+                g["count"] += 1
+                g["last"] = n["time"]
+
+            # events buffer
+            ev_crashes = []
+            ev_anrs = []
+            kill_reasons = Counter()
+            kill_pkgs = Counter()
+            for line in raw_events.splitlines():
+                m = EVENT_RE.match(line)
+                if not m:
+                    continue
+                ts, tag, payload = m.group(2), m.group(6), m.group(7).strip()
+                if tag in ("am_crash", "am_anr"):
+                    toks = payload.strip("[]").split(",")
+                    pkg = toks[2].strip() if len(toks) > 2 else "?"
+                    detail = ",".join(toks[4:]).strip()[:130] if len(toks) > 4 else payload[:130]
+                    item = dict(time=ts, pkg=pkg, detail=detail, tag=tag)
+                    (ev_crashes if tag == "am_crash" else ev_anrs).append(item)
+                elif tag == "am_kill":
+                    toks = payload.strip("[]").split(",")
+                    pkg = toks[2].strip() if len(toks) > 2 else "?"
+                    reason = ",".join(toks[4:]).strip() if len(toks) > 4 else "?"
+                    kill_pkgs[pkg] += 1
+                    kill_reasons[reason] += 1
+
+            notable = sorted([s for s in tag_stats.values() if s["noise"] < s["count"]],
+                             key=lambda s: -(s["count"] - s["noise"]))
+            notable = sorted(notable, key=lambda s: -s["count"])[:15]
+            noise = sorted([s for s in tag_stats.values() if s["noise"] > 0], key=lambda s: -s["count"])[:10]
+            return dict(
+                lines_scanned=len(lines), events_lines=len(raw_events.splitlines()),
+                fatal_groups=sorted(fatal_groups.values(), key=lambda g: -g["count"]),
+                fatal_total=len(fatal_blocks),
+                native_groups=sorted(native_groups.values(), key=lambda g: -g["count"]),
+                anr_lines=anr_lines[-8:],
+                ev_crashes=ev_crashes[-10:], ev_anrs=ev_anrs[-10:],
+                kill_pkgs=kill_pkgs.most_common(8), kill_reasons=kill_reasons.most_common(6),
+                notable_tags=notable, noise_tags=noise,
+            )
+        return self._get("errors", load)
+
+
+# ───────────────────────────── bloat target definitions ─────────────────────────────
+# disable / restrict: profile level from which the action applies
+#   1 = safe, 2 = balanced (default), 3 = aggressive
+PROFILE_ORDER = {"safe": 1, "balanced": 2, "aggressive": 3}
+
+
+def T(pkg, label, disable=None, restrict=None):
+    return dict(pkg=pkg, label=label, disable=disable, restrict=restrict)
+
+
+TARGETS = [
+    # ── Facebook preinstalled junk (the main FB app is already disabled by the user)
+    T("com.facebook.appmanager", "Facebook App Manager (telemetry; crash-looping)", disable=1),
+    T("com.facebook.services", "Facebook Services (background)", disable=1),
+    T("com.facebook.system", "Facebook System (installer stub)", disable=1),
+    # ── Samsung diagnostics / telemetry / device-care daemons
+    T("com.dti.samsung", "Samsung Diagnostic Tool (telemetry, 4m alarm time)", disable=1),
+    T("com.samsung.android.dqagent", "Samsung Diagnostics Agent", disable=1),
+    T("com.sec.android.sdhms", "Samsung Device Health Manager (persistent service)", disable=1),
+    T("com.samsung.android.lool", "Samsung Device Care", disable=1),
+    T("com.samsung.android.sm.provider", "Device Care provider", disable=1),
+    T("com.samsung.android.sm.policy", "Device Care policy", disable=1),
+    T("com.amazon.appmanager", "Amazon App Manager (preinstalled)", disable=1),
+    # ── Samsung updater / store extras
+    T("com.sec.android.soagent", "Samsung software update agent (2m27s alarm)", disable=2),
+    T("com.wssyncmldm", "Samsung FOTA update service", disable=2),
+    T("com.samsung.android.app.updatecenter", "Samsung app update centre", disable=2),
+    T("com.samsung.android.kidsinstaller", "Samsung Kids installer", disable=2),
+    T("com.samsung.android.app.dressroom", "Samsung wallpaper service", disable=2),
+    T("com.samsung.android.app.watchmanagerstub", "Galaxy Watch stub (unused)", disable=2),
+    T("com.samsung.android.sdm.config", "Samsung SDM config service", disable=2),
+    T("com.samsung.android.smartswitchassistant", "Smart Switch assistant", disable=2),
+    # ── Google apps: restrict background first, disable only at aggressive
+    T("com.android.vending", "Google Play Store", restrict=1, disable=3),
+    T("com.google.android.googlequicksearchbox", "Google app / Assistant", restrict=1, disable=3),
+    T("com.google.android.apps.maps", "Google Maps", restrict=1, disable=3),
+    T("com.google.android.youtube", "YouTube", restrict=1, disable=3),
+    T("com.google.android.gm", "Gmail (aggressive — may delay mail push)", restrict=3),
+    T("com.sec.android.app.sbrowser", "Samsung Internet", restrict=2),
+    T("com.google.android.projection.gearhead", "Android Auto", disable=2),
+    T("com.google.android.apps.restore", "Google Restore (setup only)", disable=2),
+    # ── aggressive-only Samsung extras
+    T("com.sec.android.app.samsungapps", "Galaxy Store (20m wake lock)", disable=3),
+    T("com.sec.android.daemonapp", "Samsung Weather", disable=3),
+    T("com.samsung.android.beaconmanager", "Samsung Beacon Manager (device scanning)", disable=3),
+    T("com.samsung.android.mobileservice", "Samsung Account social sync service", disable=3),
+    T("com.samsung.android.scloud", "Samsung Cloud", disable=3),
+    T("com.samsung.android.fmm", "Find My Mobile (loses remote locate)", disable=3),
+    T("com.samsung.android.app.galaxyfinder", "Samsung Finder", disable=3),
+    T("com.samsung.android.app.taskedge", "Edge panel: Task edge", disable=3),
+    T("com.samsung.android.app.appsedge", "Edge panel: Apps edge", disable=3),
+    T("com.samsung.android.app.clipboardedge", "Edge panel: Clipboard", disable=3),
+    T("com.samsung.android.video", "Samsung Video player", disable=3),
+    T("com.samsung.android.app.cocktailbarservice", "Edge panels service", disable=3),
+    T("com.samsung.android.service.peoplestripe", "People edge", disable=3),
+    T("com.samsung.android.mdx.quickboard", "Multi control / Quick Share board", disable=3),
+    T("com.samsung.android.mdx.kit", "Multi control kit", disable=3),
+    T("com.samsung.android.smartmirroring", "Smart View (screen mirroring)", disable=3),
+    T("com.samsung.android.allshare.service.fileshare", "AllShare file sharing", disable=3),
+    T("com.samsung.android.allshare.service.mediashare", "AllShare media sharing", disable=3),
+    T("com.samsung.android.app.sharelive", "Quick Share", disable=3),
+    T("com.samsung.android.app.settings.bixby", "Bixby settings", disable=3),
+    T("com.samsung.android.mapsagent", "Samsung Maps agent", disable=3),
+    T("com.samsung.android.location", "Samsung Location service", disable=3),
+    T("com.samsung.android.forest", "Digital Wellbeing", disable=3),
+    T("com.samsung.android.da.daagent", "Samsung Device Activity agent", disable=3),
+    T("com.samsung.android.rubin.app", "Modes and Routines (Bixby Routines)", disable=3),
+    T("com.sec.android.app.quicktool", "Edge quick tools", disable=3),
+    T("com.sec.android.app.DataCreate", "Factory automation test (junk)", disable=3),
+    T("com.sec.android.app.bluetoothtest", "Bluetooth test app", disable=3),
+    T("com.sec.epdgtestapp", "ePDG test app", disable=3),
+    T("com.samsung.android.networkdiagnostic", "Samsung network diagnostic", disable=3),
+    T("com.hiya.star", "Hiya caller ID", disable=3),
+    T("com.samsung.android.kgclient", "Knox Guard client", disable=3),
+    T("com.samsung.android.mdm", "Samsung MDM agent", disable=3),
+    T("com.sec.enterprise.knox.cloudmdm.smdms", "Knox cloud MDM agent", disable=3),
+    T("com.sec.enterprise.mdm.services.simpin", "Knox MDM service", disable=3),
+    T("com.samsung.klmsagent", "Knox license agent", disable=3),
+    # ── Google extras (aggressive)
+    T("com.google.android.apps.tachyon", "Google Meet / Duo", disable=3),
+    T("com.google.android.gms.location.history", "Google Location History", disable=3),
+    T("com.google.android.feedback", "Google feedback", disable=3),
+    T("com.google.android.partnersetup", "Google partner setup", disable=3),
+    T("com.google.android.apps.turbo", "Device Health Services (adaptive battery)", disable=3),
+    T("com.sec.spp.push", "Samsung Push Service (for Samsung apps)", disable=3),
+]
+TARGET_BY_PKG = {t["pkg"]: t for t in TARGETS}
+
+
+def planned_action(t: dict, level: int):
+    """Return 'disable', 'restrict' or None for this target at a profile level."""
+    if t["disable"] is not None and t["disable"] <= level:
+        return "disable"
+    if t["restrict"] is not None and t["restrict"] <= level:
+        return "restrict"
+    return None
+
+
+def tier_label(t: dict, level: int = 2) -> str:
+    act = planned_action(t, level)
+    if act == "disable":
+        lv = t["disable"]
+    elif act == "restrict":
+        lv = t["restrict"]
+    else:
+        lv = min(x for x in (t["disable"], t["restrict"]) if x is not None)
+    return {1: "safe", 2: "balanced", 3: "aggressive"}.get(lv, "?")
+
+
+def running_map(p: Phone) -> dict:
+    """pkg -> summed RSS kB for running processes."""
+    out = defaultdict(int)
+    for r in p.ps():
+        base = r["name"].split(":", 1)[0]
+        out[base] += r["rss"]
+        out[r["name"]] += 0
+    return out
+
+
+def appops_get(dev: Device, pkg: str, op: str) -> str:
+    rc, out, err = dev.run(["shell", f"cmd appops get {shq(pkg)} {op}"])
+    txt = (out + err).strip()
+    m = re.search(rf"{re.escape(op)}:\s*(\S+)", txt)
+    if m:
+        return m.group(1)
+    if "No operations" in txt or "Default mode" in txt:
+        return "default"
+    return "unknown"
+
+
+def appops_set(dev: Device, pkg: str, op: str, mode: str):
+    rc, out, err = dev.run(["shell", f"cmd appops set {shq(pkg)} {op} {shq(mode)}"])
+    msg = (out + err).strip()
+    ok = rc == 0 and "error" not in msg.lower() and "exception" not in msg.lower()
+    return ok, msg
+
+
+def get_setting(dev: Device, key: str):
+    rc, out, err = dev.run(["shell", f"settings get global {shq(key)}"])
+    v = out.strip()
+    return None if v in ("", "null") else v
+
+
+def set_setting(dev: Device, key: str, value: str):
+    rc, out, err = dev.run(["shell", f"settings put global {shq(key)} {shq(str(value))}"])
+    msg = (out + err).strip()
+    time.sleep(0.15)
+    cur = get_setting(dev, key)
+    return (cur == str(value)), cur, msg
+
+
+def disable_pkg(dev: Device, pkg: str):
+    rc, out, err = dev.run(["shell", f"pm disable-user --user 0 {shq(pkg)}"], timeout=60)
+    msg = (out + err).strip()
+    ok = rc == 0 and ("disabled-user" in msg or "new state: disabled" in msg) and "exception" not in msg.lower()
+    return ok, msg
+
+
+def enable_pkg(dev: Device, pkg: str):
+    rc, out, err = dev.run(["shell", f"pm enable --user 0 {shq(pkg)}"], timeout=60)
+    msg = (out + err).strip()
+    ok = rc == 0 and "exception" not in msg.lower() and "error" not in msg.lower()
+    return ok, msg
+
+
+def stop_disabled_leftovers(dev: Device):
+    """Some services keep running after disable-user; force-stop them.
+    Returns (stopped, still_running). System-UID persistent services may refuse
+    force-stop until reboot, but disabled packages will not restart after reboot."""
+    disabled = {l.strip()[8:] for l in dev.shell("pm list packages -d").splitlines() if l.startswith("package:")}
+
+    def running_disabled():
+        hit = set()
+        for line in dev.shell("ps -A -o PID,NAME").splitlines()[1:]:
+            parts = line.split(None, 1)
+            if len(parts) == 2:
+                base = parts[1].strip().split(":", 1)[0]
+                if base in disabled:
+                    hit.add(base)
+        return hit
+
+    hit = running_disabled()
+    for base in hit:
+        dev.run(["shell", f"am force-stop {shq(base)}"])
+    if not hit:
+        return [], []
+    time.sleep(0.4)
+    still = running_disabled()
+    return sorted(hit - still), sorted(still)
+
+
+# ───────────────────────────── diagnosis ─────────────────────────────
+def action_word(t: dict, level: int = 2) -> str:
+    a = planned_action(t, level)
+    return {"disable": "disable", "restrict": "restrict bg", None: "-"}.get(a, "-")
+
+
+def collect(p: Phone) -> dict:
+    warmers = [p.props, p.uptime, p.device_now, p.loadavg, p.ncpu, p.meminfo, p.battery, p.zram,
+               p.cpuinfo, p.ps, p.lru, p.thermal, p.battery_health, p.diskstats, p.sdcard_dirs,
+               p.settings, p.packages, p.dexopt, p.locks, p.recent_exits, p.dropbox, p.errors]
+    busy = p.cpu_busy(0.5)          # quiet sample, before our own dumpsys storm
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        futs = [ex.submit(fn) for fn in warmers]
+        for f in futs:
+            f.result()
+    return dict(
+        serial=p.dev.serial,
+        model=p.prop("ro.product.model", "?"),
+        device=p.prop("ro.product.device", "?"),
+        android=p.prop("ro.build.version.release", "?"),
+        sdk=p.prop("ro.build.version.sdk", "?"),
+        build=p.prop("ro.build.display.id", "?"),
+        patch=p.prop("ro.build.version.security_patch", "?"),
+        hardware=p.prop("ro.hardware", "?"),
+        board=p.prop("ro.board.platform", "?"),
+        build_type=p.prop("ro.build.type", "?"),
+        debuggable=p.prop("ro.debuggable", "?"),
+        uptime=p.uptime(),
+        ncpu=p.ncpu(),
+        cpu_busy=busy,
+        loadavg=p.loadavg(),
+        mem=p.meminfo(),
+        zram=p.zram(),
+        cpuinfo=p.cpuinfo(),
+        ps=p.ps(),
+        lru=p.lru(),
+        battery=p.battery(),
+        thermal=p.thermal(),
+        battery_health=p.battery_health(),
+        disk=p.diskstats(),
+        sdcard=p.sdcard_dirs(),
+        settings=p.settings(),
+        ram_expand_mb=(int(p.prop("persist.sys.zram.ram_expand_size", "0") or 0)),
+        packages=p.packages(),
+        dexopt=p.dexopt(),
+        locks=p.locks(),
+        errors=p.errors(),
+        exits=p.recent_exits(),
+        dropbox=p.dropbox(),
+    )
+
+
+def diagnose(data: dict, p: Phone) -> tuple[list, int, str]:
+    """Turn collected data into findings, a 0-100 score and a grade."""
+    findings = []
+
+    def add(sev, title, detail="", fix="", deduct=0):
+        findings.append(dict(sev=sev, title=title, detail=detail, fix=fix, deduct=deduct))
+
+    mem = data["mem"]
+    zram = data["zram"]
+    load = data["loadavg"]
+    ncpu = data["ncpu"] or 8
+    busy = data["cpu_busy"]
+    settings = data["settings"]
+    errors = data["errors"]
+    exits = data["exits"]
+    bat = data["battery"]
+    health = data["battery_health"]
+    dex = data["dexopt"]
+    disk = data["disk"]
+    locks = data["locks"]
+    running = running_map(p)
+    cp = [c for c in data["cpuinfo"]["procs"] if c["name"] not in ("adbd",)]
+    cpu_by_name = {c["name"]: c["pct"] for c in cp}
+    kswapd = max(cpu_by_name.get("kswapd0", 0.0), cpu_by_name.get("kswapd1", 0.0))
+    lmkd = cpu_by_name.get("lmkd", 0.0)
+
+    booting = data.get("uptime", 9999) < 180
+    boot_note = (f" Phone booted {data.get('uptime', 0):.0f}s ago — boot services are still starting; "
+                 "re-check after 3–5 minutes.") if booting else ""
+
+    # ── memory
+    avail_mb = kb_to_mb(mem.get("avail", 0))
+    total_mb = kb_to_mb(mem.get("MemTotal", 0))
+    avail_pct = 100.0 * mem.get("avail", 0) / mem.get("MemTotal", 1)
+    swap_mb = kb_to_mb(mem.get("swap_used", 0))
+    swap_total_mb = kb_to_mb(mem.get("swap_total", 0))
+    swap_pct = mem.get("swap_pct", 0.0)
+    zram_mb = kb_to_mb(zram.get("phys_kb", 0))
+    mem_detail = (f"{avail_mb:.0f} MB of {total_mb:.0f} MB available ({avail_pct:.0f}%). "
+                  f"Swap {swap_mb:.0f} MB / {swap_total_mb:.0f} MB used ({swap_pct:.0f}%); ZRAM holds "
+                  f"{kb_to_mb(zram.get('orig_kb', 0)):.0f} MB compressed into {zram_mb:.0f} MB physical. "
+                  f"kswapd {kswapd:.1f}% + lmkd {lmkd:.1f}% CPU.")
+    if booting and avail_pct < 25:
+        add("INFO", f"Memory is tight during boot — {avail_pct:.0f}% free", mem_detail + boot_note,
+            "Wait 3–5 minutes and re-run ./phone doctor.", 0)
+    elif avail_pct < 10:
+        add("CRIT", f"Memory nearly exhausted — only {avail_pct:.0f}% free", mem_detail,
+            "./phone optimize --profile balanced --yes", 15)
+    elif avail_pct < 20:
+        add("WARN", f"Low memory headroom — {avail_pct:.0f}% free", mem_detail,
+            "./phone optimize --profile balanced --yes", 7)
+    if swap_mb > 700 or swap_pct > 25:
+        add("WARN", f"Heavy swap use — {swap_mb:.0f} MB ({swap_pct:.0f}% of swap)",
+            f"kswapd is spending {kswapd:.1f}% CPU and lmkd {lmkd:.1f}% reclaiming pages (compression/decompression in RAM); this causes stutter." + boot_note,
+            "./phone optimize  (disables background bloat so fewer pages need swapping)", 0 if booting else 6)
+    ram_expand_mb = data.get("ram_expand_mb", 0)
+    if ram_expand_mb > 0:
+        add("INFO", f"RAM Plus is active (+{ram_expand_mb} MB zram swap)",
+            f"Kernel zram total swap is {swap_total_mb:.0f} MB (persist.sys.zram.ram_expand_size={ram_expand_mb}). "
+            "On this Samsung firmware the RAM Plus UI only offers 2 GB or 4 GB (no Off option) and the privileged "
+            "ramplus service is not reachable from adb shell, so 2 GB is the minimum without root.",
+            "Keep the 2 GB minimum; cut background apps instead (./phone optimize --profile aggressive).", 0)
+
+    # ── CPU / load
+    l1, l5, l15 = load["load1"], load["load5"], load["load15"]
+    top_cpu = ", ".join(f"{c['name']} {c['pct']:.0f}%" for c in cp[:4])
+    cpu_detail = (f"load {l1:.1f} / {l5:.1f} / {l15:.1f} on {ncpu} cores; sampled CPU busy {busy:.0f}%, "
+                  f"runnable {load['runnable']}/{load['tasks']} tasks. Top: {top_cpu}")
+    if booting and (l1 > ncpu * 0.45 or busy >= 50):
+        add("INFO", f"Boot storm in progress — load {l1:.1f}, CPU {busy:.0f}% busy", cpu_detail + boot_note,
+            "Wait 3–5 minutes and re-run ./phone doctor.", 0)
+    elif l1 > ncpu * 0.75 and busy >= 50:
+        add("CRIT", f"High system load — {l1:.1f} on {ncpu} cores, CPU {busy:.0f}% busy", cpu_detail,
+            "./phone optimize --profile balanced --yes", 10)
+    elif l1 > ncpu * 0.45 or busy >= 60:
+        if busy < 25 and l1 < ncpu * 0.9:
+            add("INFO", f"Load average elevated while CPU is idle — {l1:.1f} on {ncpu} cores",
+                cpu_detail + " Mostly I/O wait / queueing; usually settles after boot or big background work.",
+                "Re-check in a few minutes; no action if CPU stays idle.", 0)
+        else:
+            hint = " CPU is mostly idle, so this is I/O wait / queueing (zram swap or background I/O)." if busy < 40 else ""
+            add("WARN", f"Elevated load average — {l1:.1f} on {ncpu} cores", cpu_detail + hint,
+                "./phone optimize --profile balanced --yes", 4)
+
+    # ── crashes / ANRs / LMK
+    # Real crash/ANR reasons only (CRASH, NATIVE_CRASH, ANR); SIGNALED/LOW_MEMORY are system kills.
+    crashes_48 = [c for c in exits["crashes"] if c["code"] in (4, 5, 6)]
+    if crashes_48:
+        grp = Counter((c["pkg"], c["reason"]) for c in crashes_48)
+        desc = ", ".join(f"{pkg} {reason} ×{n}" for (pkg, reason), n in grp.most_common(4))
+        add("WARN", f"{len(crashes_48)} crash/ANR exit(s) in the last 48h", desc,
+            "./phone errors  (then ./phone optimize to remove the offending apps)", 6)
+    # Low-memory kills since this boot (old storms from before optimization stay in exit-info for hours)
+    boot_dt = p.device_now() - timedelta(seconds=data.get("uptime", 0))
+    def since_boot(ts_s: str) -> bool:
+        try:
+            return datetime.strptime(ts_s[:19], "%Y-%m-%d %H:%M:%S") >= boot_dt - timedelta(seconds=5)
+        except ValueError:
+            return False
+    lmk = [c for c in exits["lmk"] if since_boot(c["ts"])]
+    if len(lmk) >= 10:
+        top_lmk = Counter(c["pkg"] for c in lmk).most_common(4)
+        add("WARN", f"{len(lmk)} low-memory kills since last boot ({fmt_uptime(data.get('uptime', 0))} uptime)",
+            "Apps killed and restarted: " + ", ".join(f"{p} ×{n}" for p, n in top_lmk) + boot_note,
+            "./phone optimize  (frees RAM so lmkd stops thrashing)", 0 if booting else 4)
+    pkgs = data["packages"]
+    disabled_pkgs = pkgs["disabled"]
+    now_dt = datetime.now()
+
+    def is_stale(ts: str, days: int = 20) -> bool:
+        try:
+            d = datetime.strptime(f"{now_dt.year}-{ts[:5]}", "%Y-%m-%d")
+        except ValueError:
+            return False
+        if (d - now_dt).days > 2:
+            d = d.replace(year=d.year - 1)
+        return (now_dt - d).days > days
+
+    active_fatals = [g for g in errors["fatal_groups"]
+                     if g["process"].split()[0] not in disabled_pkgs and not is_stale(g["last"])]
+    active_natives = [g for g in errors["native_groups"] if g["proc"] != "init" and not is_stale(g["last"])]
+    if active_fatals or active_natives:
+        parts = [f"{g['process']}: {g['exception'].split(':')[0]} ×{g['count']}" for g in active_fatals[:3]]
+        parts += [f"{g['proc']}: {g['name']} ×{g['count']}" for g in active_natives[:2]]
+        add("WARN", "Fatal crash(es) in the current logcat buffer", "; ".join(parts),
+            "./phone errors  (full stack traces)", 4)
+
+    # ── storage
+    free_pct = 100.0 * disk["data_free_kb"] / disk["data_total_kb"] if disk["data_total_kb"] else 0
+    cache_gb = disk["app_cache_size"] / (1024 ** 3)
+    if free_pct < 15:
+        add("WARN", f"Storage almost full — {free_pct:.0f}% free",
+            f"{fmt_bytes(disk['data_free_kb'] * 1024)} free of {fmt_bytes(disk['data_total_kb'] * 1024)}",
+            "./phone optimize  (trims caches)", 5)
+    if cache_gb > 1.5 and free_pct < 60:
+        top_cache = sorted(disk["packages"], key=lambda x: -x["cache"])[:4]
+        add("WARN", f"App cache uses {cache_gb:.1f} GB",
+            "Top caches: " + ", ".join(f"{short(c['pkg'], 34)} {fmt_bytes(c['cache'])}" for c in top_cache),
+            "./phone optimize  (runs pm trim-caches)", 3)
+
+    # ── background scanning
+    if settings.get("wifi_scan_always_enabled") not in (None, "0") or settings.get("ble_scan_always_enabled") not in (None, "0"):
+        add("INFO", "Always-on Wi-Fi/Bluetooth scanning is enabled",
+            f"wifi_scan_always_enabled={settings.get('wifi_scan_always_enabled')} ble_scan_always_enabled={settings.get('ble_scan_always_enabled')} — "
+            "apps keep waking the Wi-Fi/BT chips to scan even with Wi-Fi/Bluetooth off.",
+            "./phone optimize  (sets both to 0)", 1)
+
+    # ── animations
+    win, tra, ani = settings.get("window_animation_scale"), settings.get("transition_animation_scale"), settings.get("animator_duration_scale")
+
+    def fnum(v, default=1.0):
+        try:
+            return float(v) if v is not None else default
+        except ValueError:
+            return default
+
+    if max(fnum(win), fnum(tra), fnum(ani)) > 0.75:
+        add("INFO", "System animations are at 1.0×",
+            f"window={win or '1.0 (default)'} transition={tra or '1.0 (default)'} animator={ani or '1.0 (default)'} — "
+            "0.5× makes the phone feel noticeably snappier at zero risk.",
+            "./phone optimize  (sets all animation scales to 0.5×)", 2)
+
+    # ── dexopt
+    counts = dex["counts"]
+    total_dex = dex["total"] or 1
+    verify = counts.get("verify", 0)
+    pending = verify + counts.get("run-from-apk", 0)
+    if pending / total_dex > 0.4:
+        add("WARN", f"{pending} of {total_dex} packages are not AOT-compiled",
+            f"dexopt status: {verify} verify, {counts.get('run-from-apk', 0)} run-from-apk, "
+            f"{counts.get('speed-profile', 0)} speed-profile, {counts.get('speed', 0)} speed. "
+            "Verify-only apps are interpreted/JIT-compiled on cold start — slow launches on a Cortex-A53.",
+            "./phone optimize --dexopt --yes  (one-time compile, ~10–25 min; run on charger)", 6)
+
+    # ── bloatware running
+    running_targets = []
+    for t in TARGETS:
+        if t["pkg"] not in pkgs["all"] or t["pkg"] in disabled_pkgs:
+            continue
+        if planned_action(t, 2) is None:
+            continue
+        if planned_action(t, 2) == "restrict" and appops_get(p.dev, t["pkg"], "RUN_ANY_IN_BACKGROUND") == "ignore":
+            continue  # already restricted; running briefly is fine
+        if running.get(t["pkg"], 0) > 0:
+            running_targets.append((t, running.get(t["pkg"], 0)))
+    if running_targets:
+        running_targets.sort(key=lambda x: -x[1])
+        names = ", ".join(f"{short(t['pkg'], 36)} ({action_word(t)}, {kb_to_mb(kb):.0f} MB)" for t, kb in running_targets[:6])
+        add("WARN", f"{len(running_targets)} disableable/restrictable apps are running in the background",
+            names + ("…" if len(running_targets) > 6 else ""),
+            "./phone bloat   then   ./phone optimize --profile balanced --yes", 6)
+
+    # ── wake locks / alarms (since last charge), only actionable offenders
+    wl_hog = []
+    for w in sorted(locks["wake_locks"], key=lambda w: -w["seconds"]):
+        t = TARGET_BY_PKG.get(w["pkg"])
+        if not t or planned_action(t, 2) is None or w["pkg"] in disabled_pkgs:
+            continue
+        if appops_get(p.dev, w["pkg"], "RUN_ANY_IN_BACKGROUND") == "ignore":
+            continue
+        wl_hog.append(w)
+    if wl_hog:
+        total_hog = sum(w["seconds"] for w in wl_hog)
+        if total_hog > 30:
+            desc = ", ".join(f"{short(w['pkg'], 32)} {fmt_secs(w['seconds'])} ({w['count']}×)" for w in wl_hog[:4])
+            add("WARN", f"Bloatware held wake locks for {fmt_secs(total_hog)} total",
+                f"since last charge ({locks.get('battery_period') or '?'}): {desc}",
+                "./phone optimize --profile balanced --yes", 4)
+
+    # ── thermal / battery
+    temp = bat["temp_c"]
+    if temp >= 40 or (data["thermal"] or 0) >= 2:
+        add("WARN", f"Phone is running hot — {temp:.1f} °C, thermal status {data['thermal']}",
+            "Sustained heat throttles the CPU. Let it idle/cool; remove thick cases while charging.", "", 8)
+    if health["pct"] is not None and health["pct"] < 65:
+        add("WARN", f"Battery is worn — {health['pct']:.0f}% of original capacity",
+            f"Estimated full capacity {health['estimated_mah']:.0f} mAh vs {health['learned_mah']:.0f} mAh learned. "
+            "A tired battery sags under load and limits peak performance; software cannot fix this.",
+            "Consider a battery replacement (hardware).", 5)
+
+    findings.sort(key=lambda f: {"CRIT": 0, "WARN": 1, "INFO": 2}[f["sev"]])
+    score = max(5, min(100, 100 - sum(f["deduct"] for f in findings)))
+    grade = "GOOD" if score >= 80 else "FAIR" if score >= 60 else "POOR" if score >= 40 else "CRITICAL"
+    return findings, score, grade
+
+
+# ───────────────────────────── report rendering ─────────────────────────────
+def grade_colored(grade: str) -> str:
+    return {"GOOD": bold_green, "FAIR": bold_cyan, "POOR": bold_yellow, "CRITICAL": bold_red}.get(grade, bold)(grade)
+
+
+def print_findings(findings):
+    section(f"FINDINGS ({len(findings)})")
+    for f in findings:
+        print(f"  [{severity_style(f['sev'])}] {bold(f['title'])}")
+        if f["detail"]:
+            for l in wrap(f["detail"], 96, "         "):
+                print(dim(l))
+        if f["fix"]:
+            print(cyan("         fix: ") + f["fix"])
+
+
+def build_markdown(data, findings, score, grade, when: str) -> str:
+    L = []
+    A = L.append
+    mem, load, bat, health, zram = data["mem"], data["loadavg"], data["battery"], data["battery_health"], data["zram"]
+    disk, settings, dex, locks, errors, exits = data["disk"], data["settings"], data["dexopt"], data["locks"], data["errors"], data["exits"]
+    A(f"# Phone health report — {data['model']} ({data['serial']})")
+    A("")
+    A(f"Generated: {when}  ")
+    A(f"**Health score: {score}/100 — {grade}**")
+    A("")
+    A(f"Android {data['android']} (SDK {data['sdk']}) · build `{data['build']}` · patch {data['patch']} · "
+      f"SoC `{data['board']}` / `{data['hardware']}` · {data['ncpu']} cores · uptime {fmt_uptime(data['uptime'])}")
+    A("")
+    A("## Findings")
+    A("")
+    A("| Severity | Finding | Detail | Suggested fix |")
+    A("|---|---|---|---|")
+    for f in findings:
+        A(f"| {f['sev']} | {f['title']} | {f['detail'].replace('|', '/')} | {('`' + f['fix'] + '`') if f['fix'] else ''} |")
+    A("")
+    A("## Memory")
+    A("")
+    A(f"- RAM: {kb_to_mb(mem['MemTotal']):.0f} MB total, {kb_to_mb(mem['MemTotal'] - mem['avail']):.0f} MB used, {kb_to_mb(mem['avail']):.0f} MB available ({mem['avail_pct']:.0f}%)")
+    A(f"- Swap: {kb_to_mb(mem['swap_used']):.0f} MB / {kb_to_mb(mem['swap_total']):.0f} MB used ({mem['swap_pct']:.0f}%); ZRAM {kb_to_mb(zram['orig_kb']):.0f} MB compressed into {kb_to_mb(zram['phys_kb']):.0f} MB physical")
+    A(f"- RAM Plus: +{data.get('ram_expand_mb', 0)} MB (persist.sys.zram.ram_expand_size; firmware minimum) · wifi_scan_always={settings.get('wifi_scan_always_enabled')} · ble_scan_always={settings.get('ble_scan_always_enabled')}")
+    A("")
+    A("| Top RSS process | MB | PID |")
+    A("|---|---:|---:|")
+    for r in sorted([x for x in data["ps"] if not x["name"].startswith("[") and x["user"] != "root"], key=lambda x: -x["rss"])[:15]:
+        A(f"| {r['name']} | {kb_to_mb(r['rss']):.0f} | {r['pid']} |")
+    A("")
+    A("## CPU & load")
+    A("")
+    A(f"- Load: {load['load1']:.2f} / {load['load5']:.2f} / {load['load15']:.2f} on {data['ncpu']} cores · runnable {load['runnable']}/{load['tasks']} · sampled busy {data['cpu_busy']:.0f}%")
+    A(f"- Top CPU (dumpsys cpuinfo): " + ", ".join(f"{c['name']} {c['pct']:.1f}%" for c in data["cpuinfo"]["procs"][:8]))
+    A("")
+    A("## Processes")
+    A("")
+    state_counts = Counter()
+    for r in data["lru"]:
+        state_counts[lru_group(r)] += 1
+    A("- LRU groups: " + ", ".join(f"{k} {v}" for k, v in state_counts.items()))
+    ps_rows = data["ps"]
+    app_rows = [r for r in ps_rows if not r["name"].startswith("[") and r["user"] != "root"]
+    A(f"- ps: {len(ps_rows)} tasks total, {len(app_rows)} non-root app/system processes")
+    A("")
+    A("| PID | RSS MB | User | Name |")
+    A("|---:|---:|---|---|")
+    for r in sorted(ps_rows, key=lambda r: -r["rss"])[:20]:
+        A(f"| {r['pid']} | {kb_to_mb(r['rss']):.0f} | {r['user']} | {r['name']} |")
+    A("")
+    A("## Storage")
+    A("")
+    A(f"- /data: {fmt_bytes(disk['data_total_kb'] * 1024)} total, {fmt_bytes(disk['data_free_kb'] * 1024)} free")
+    A(f"- Apps {fmt_bytes(disk['app_size'])} · app data {fmt_bytes(disk['app_data_size'])} · cache {fmt_bytes(disk['app_cache_size'])} · system {fmt_bytes(disk['system_size'])} · photos {fmt_bytes(disk['photos'])}")
+    A("- Top cache consumers: " + ", ".join(f"{c['pkg']} {fmt_bytes(c['cache'])}" for c in sorted(disk["packages"], key=lambda x: -x["cache"])[:8]))
+    A("")
+    A("## Battery & thermal")
+    A("")
+    A(f"- {bat['level']}% · {bat['status_text']} · {bat['temp_c']:.1f} °C · {bat['voltage_mv']} mV · {bat['current_ma']} mA · health flag: {bat['health_text']}")
+    if health["pct"] is not None:
+        A(f"- Capacity: estimated {health['estimated_mah']:.0f} mAh vs {health['learned_mah']:.0f} mAh learned → {health['pct']:.0f}%")
+    A(f"- Thermal status: {data['thermal']}")
+    A("")
+    A("## Locks & wakeups")
+    A("")
+    A(f"- Wakefulness: {locks['wakefulness']} · doze {locks['doze_state']} / light {locks['light_state']} · charging={locks['charging']} · battery period {locks.get('battery_period')}")
+    A("")
+    A("| Wake lock | Package | Held | Count |")
+    A("|---|---|---:|---:|")
+    for w in sorted(locks["wake_locks"], key=lambda w: -w["seconds"])[:12]:
+        A(f"| {w['name']} | {w['pkg']} | {fmt_secs(w['seconds'])} | {w['count']} |")
+    A("")
+    A("| Alarm consumer | Package | Alarm time | Wakeups |")
+    A("|---|---|---:|---:|")
+    for a in sorted(locks["alarms"], key=lambda a: (-a["wakeups"], -a["seconds"]))[:10]:
+        A(f"| {a['pkg']} | {a['uid']} | {fmt_secs(a['seconds'])} | {a['wakeups']} |")
+    A("")
+    A("## Errors")
+    A("")
+    A(f"- logcat lines scanned: {errors['lines_scanned']} · fatal blocks: {errors['fatal_total']} · events lines: {errors['events_lines']}")
+    for g in errors["fatal_groups"]:
+        A(f"- FATAL {g['process']} ×{g['count']}: `{g['exception']}` {('— ' + g['caused']) if g['caused'] else ''}")
+    for g in errors["native_groups"]:
+        A(f"- Native crash {g['proc']} ×{g['count']}: {g['name']}")
+    for c in exits["crashes"][:12]:
+        A(f"- Exit: {c['pkg']} reason={c['reason']} ({c['subreason']}) at {c['ts']}")
+    A("")
+    A("| Notable E/F tag | Level | Count | Sample |")
+    A("|---|---|---:|---|")
+    for s in errors["notable_tags"][:12]:
+        A(f"| {s['tag']} | {s['level']} | {s['count']} | {s['sample'].replace('|', '/')} |")
+    A("")
+    A("## Packages & dexopt")
+    A("")
+    pk = data["packages"]
+    A(f"- Installed {len(pk['all'])} ({len(pk['third'])} third-party), disabled {len(pk['disabled'])}, system {len(pk['system'])}")
+    A(f"- Dexopt: {dex['counts']}")
+    A("")
+    return "\n".join(L)
+
+
+def lru_group(r: dict) -> str:
+    s = r["state"]
+    if s in ("fg", "vis"):
+        return "Foreground/visible"
+    if s in ("prcp", "psvc"):
+        return "Perceptible"
+    if s in ("svc", "svcb"):
+        return "Service"
+    if s.startswith("cch"):
+        return "Cached"
+    if s in ("pers", "sys"):
+        return "Persistent"
+    return "Background"
+
+
+# ───────────────────────────── commands ─────────────────────────────
+def cmd_doctor(args):
+    dev = connect(args.serial)
+    p = Phone(dev)
+    timestamp = datetime.now()
+    print(dim("Collecting system state from phone (a few seconds)…"))
+    data = collect(p)
+    findings, score, grade = diagnose(data, p)
+
+    mem, zram, load, bat, health = data["mem"], data["zram"], data["loadavg"], data["battery"], data["battery_health"]
+    settings, disk, dex, locks, errors, exits = data["settings"], data["disk"], data["dexopt"], data["locks"], data["errors"], data["exits"]
+    pk = data["packages"]
+    lru = data["lru"]
+    cp = data["cpuinfo"]["procs"]
+
+    # header
+    print()
+    print(bold("═" * 74))
+    print(bold(f"  PHONE DOCTOR · {data['model']} ({data['device']}) · serial {data['serial']}"))
+    print(bold("═" * 74))
+    root = "no (stock user build)" if data["debuggable"] == "0" else f"debuggable={data['debuggable']} build={data['build_type']}"
+    print(f"  Android {data['android']} (SDK {data['sdk']}) · build {data['build']} · patch {data['patch']}")
+    print(f"  SoC {data['board']} ({data['hardware']}) · {data['ncpu']} cores · {kb_to_mb(mem['MemTotal']):.0f} MB RAM · uptime {fmt_uptime(data['uptime'])} · root: {root}")
+    print()
+    print(f"  HEALTH SCORE: {bold(str(score) + '/100')}  {grade_colored(grade)}")
+
+    print_findings(findings)
+
+    # memory
+    section("MEMORY")
+    print(f"  RAM        {kb_to_mb(mem['MemTotal']):.0f} MB total · {kb_to_mb(mem['MemTotal'] - mem['avail']):.0f} MB used · {kb_to_mb(mem['avail']):.0f} MB available ({mem['avail_pct']:.0f}%)")
+    print(f"  Swap       {kb_to_mb(mem['swap_used']):.0f} MB / {kb_to_mb(mem['swap_total']):.0f} MB used ({mem['swap_pct']:.0f}%) · ZRAM {kb_to_mb(zram['orig_kb']):.0f} MB → {kb_to_mb(zram['phys_kb']):.0f} MB physical · RAM Plus +{data.get('ram_expand_mb', 0)} MB (firmware min)")
+    non_kernel = [r for r in data["ps"] if not r["name"].startswith("[") and r["user"] != "root"]
+    top_mem = sorted(non_kernel, key=lambda r: -r["rss"])[:8]
+    for l in table(["TOP MEMORY CONSUMERS (RSS)", "MB", "PID"],
+                   [[short(r["name"], 40), f"{kb_to_mb(r['rss']):.0f}", r["pid"]] for r in top_mem],
+                   right=(1, 2)):
+        print("    " + l)
+
+    # cpu
+    section("CPU & LOAD")
+    print(f"  Load       {load['load1']:.2f} / {load['load5']:.2f} / {load['load15']:.2f}  ({data['ncpu']} cores, {load['runnable']}/{load['tasks']} runnable) · sampled CPU busy {data['cpu_busy']:.0f}%")
+    rows = []
+    for c in [x for x in cp if x["name"] != "adbd"][:8]:
+        uk = f"{c['user']:.0f}% user + {c['kernel']:.0f}% kernel" if c["user"] is not None else ""
+        rows.append([f"{c['pct']:.1f}%", c["pid"], short(c["name"], 38), uk])
+    for l in table(["TOP CPU (RECENT WINDOW)", "PID", "PROCESS", "BREAKDOWN"], rows, right=(0, 1)):
+        print("    " + l)
+
+    # processes
+    section("PROCESSES")
+    groups = Counter(lru_group(r) for r in lru)
+    ps_rows = data["ps"]
+    print(f"  {len(non_kernel)} app/system processes + {len(ps_rows) - len(non_kernel)} kernel threads ({len(ps_rows)} tasks) · {len(lru)} in LRU list")
+    print("  By state:  " + " · ".join(f"{k.lower()} {groups.get(k, 0)}" for k in ["Foreground/visible", "Perceptible", "Service", "Cached", "Persistent", "Background"] if groups.get(k, 0)))
+    cached = [r for r in lru if r["state"].startswith("cch")]
+    if cached:
+        wrapped = textwrap.wrap(", ".join(r["name"] for r in cached), width=92)
+        print(f"  Cached in RAM ({len(cached)}): " + dim(wrapped[0]))
+        for w in wrapped[1:]:
+            print("    " + dim(w))
+
+    # storage
+    section("STORAGE")
+    print(f"  /data      {fmt_bytes(disk['data_total_kb'] * 1024)} total · {fmt_bytes((disk['data_total_kb'] - disk['data_free_kb']) * 1024)} used · {fmt_bytes(disk['data_free_kb'] * 1024)} free ({100 * disk['data_free_kb'] / max(1, disk['data_total_kb']):.0f}%)")
+    print(f"  Breakdown  apps {fmt_bytes(disk['app_size'])} · app data {fmt_bytes(disk['app_data_size'])} · app cache {fmt_bytes(disk['app_cache_size'])} · system {fmt_bytes(disk['system_size'])} · photos {fmt_bytes(disk['photos'])}")
+    top_cache = sorted(disk["packages"], key=lambda x: -x["cache"])[:5]
+    print("  Cache hogs " + ", ".join(f"{short(c['pkg'], 36)} {fmt_bytes(c['cache'])}" for c in top_cache if c["cache"] > 0))
+    if data["sdcard"]:
+        print("  /sdcard    " + " · ".join(f"{p.split('/')[-1]} {fmt_mb(kb)}" for kb, p in data["sdcard"][:6]))
+
+    # battery
+    section("BATTERY & THERMAL")
+    chg = "charging (USB)" if bat["usb"] else "charging (AC)" if bat["ac"] else bat["status_text"]
+    print(f"  {bat['level']}% · {chg} · {bat['temp_c']:.1f} °C · {bat['voltage_mv']} mV · {bat['current_ma']} mA · thermal status {data['thermal']}")
+    if health["pct"] is not None:
+        marker = "  ⚠ worn" if health["pct"] < 65 else ""
+        print(f"  Capacity   estimated {health['estimated_mah']:.0f} mAh vs {health['learned_mah']:.0f} mAh learned → {health['pct']:.0f}%{marker}")
+
+    # locks
+    section("LOCKS & WAKEUPS  (summary — full table: ./phone locks)")
+    print(f"  State      {locks['wakefulness']} · doze {locks['doze_state']} / light {locks['light_state']} · screen_on={locks['screen_on']} · charging={locks['charging']}")
+    wl = sorted(locks["wake_locks"], key=lambda w: -w["seconds"])[:4]
+    print(f"  Top wakelocks since last charge ({locks.get('battery_period') or '?'}):")
+    for w in wl:
+        print(f"    {fmt_secs(w['seconds']):>8}  ×{w['count']:<4} {short(w['pkg'], 34):<34} {dim(short(w['name'].split('/')[-1], 44))}")
+    al = sorted(locks["alarms"], key=lambda a: (-a["wakeups"], -a["seconds"]))[:4]
+    print("  Alarm hogs: " + " · ".join(f"{short(a['pkg'], 34)} {fmt_secs(a['seconds'])}/{a['wakeups']}w" for a in al))
+
+    # errors
+    section("ERRORS  (summary — full detail: ./phone errors)")
+    fg = errors["fatal_groups"]
+    ng = errors["native_groups"]
+    if fg or ng:
+        cr = [f"{g['process']} ×{g['count']} ({short(g['exception'], 60)})" for g in fg[:3]]
+        cr += [f"{g['proc']} ×{g['count']} (native {g['name']})" for g in ng[:3]]
+        print("  Crashes    " + "; ".join(cr))
+    else:
+        print("  Crashes    no FATAL EXCEPTION in current logcat buffer")
+    rc48 = [c for c in exits["crashes"] if c["code"] in (4, 5, 6, 2, 7, 11)]
+    print(f"  Exit info  {len(rc48)} crash/ANR exit(s) in 48h · {len(exits['lmk'])} low-memory kills in 6h" + (
+        " (top: " + ", ".join(f"{p} ×{n}" for p, n in Counter(c['pkg'] for c in exits['lmk']).most_common(3)) + ")" if exits["lmk"] else ""))
+    db_counts = Counter(e["tag"] for e in data["dropbox"])
+    print(f"  Dropbox    {len(data['dropbox'])} entries" + (" · " + ", ".join(f"{k} ×{v}" for k, v in db_counts.most_common(4)) if db_counts else ""))
+    notable = [s for s in errors["notable_tags"] if s["count"] - s["noise"] > 0][:5]
+    print(f"  Logcat     {errors['lines_scanned']:,} lines scanned · top notable E/F tags: " +
+          ", ".join(f"{short(s['tag'], 26)} ×{s['count']}" for s in notable))
+    print(f"  Spam       {sum(s['noise'] for s in errors['noise_tags']):,} lines of known benign Samsung/Google noise filtered")
+
+    # packages
+    section("PACKAGES & DEXOPT")
+    dcounts = dex["counts"]
+    print(f"  Installed  {len(pk['all'])} packages ({len(pk['third'])} third-party) · {len(pk['disabled'])} disabled")
+    print("  Dexopt     " + " · ".join(f"{k} {v}" for k, v in sorted(dcounts.items(), key=lambda kv: -kv[1])))
+    running = running_map(p)
+    rt = [t for t in TARGETS if t["pkg"] in pk["all"] and t["pkg"] not in pk["disabled"] and running.get(t["pkg"], 0) > 0]
+    if rt:
+        rt.sort(key=lambda t: -running.get(t["pkg"], 0))
+        print(f"  Running bloat candidates ({len(rt)}): " + ", ".join(f"{t['pkg']} ({action_word(t)}, {kb_to_mb(running[t['pkg']]):.0f} MB)" for t in rt[:6]))
+
+    # save report
+    REPORTS_DIR.mkdir(exist_ok=True)
+    stamp = timestamp.strftime("%Y%m%d-%H%M%S")
+    md_path = REPORTS_DIR / f"health-{stamp}.md"
+    json_path = REPORTS_DIR / f"health-{stamp}.json"
+    md_path.write_text(build_markdown(data, findings, score, grade, timestamp.strftime("%Y-%m-%d %H:%M:%S")))
+    try:
+        data_json = {**data, "packages": {k: (sorted(v) if isinstance(v, set) else v) for k, v in data["packages"].items()}}
+        json_path.write_text(json.dumps(dict(score=score, grade=grade, findings=findings, data=data_json), indent=1, default=str))
+    except Exception:
+        pass
+
+    print()
+    print(dim("─" * 74))
+    print(f"  Report saved: {bold(str(md_path.relative_to(ROOT)))}  (+ JSON)")
+    print(f"  Next:  {cyan('./phone optimize --dry-run')}  ·  {cyan('./phone optimize --yes')}  ·  {cyan('./phone errors')}  ·  {cyan('./phone watch')}")
+    print()
+
+
+def cmd_errors(args):
+    dev = connect(args.serial)
+    p = Phone(dev)
+    errors = p.errors()
+    exits = p.recent_exits()
+    dropbox = p.dropbox()
+
+    print()
+    print(bold_cyan("── PHONE ERRORS " + "─" * 58))
+    print(f"  Logcat scanned: {errors['lines_scanned']:,} lines · events: {errors['events_lines']:,} lines · device time {p.device_now():%Y-%m-%d %H:%M}")
+    print()
+
+    section("JAVA CRASHES  (logcat crash buffer)")
+    if errors["fatal_groups"]:
+        for g in errors["fatal_groups"]:
+            print(f"  [{red('FATAL')}] {bold(g['process'])} ×{g['count']}  last {g['last']}")
+            print(f"          {g['exception']}")
+            if g["caused"]:
+                print(dim(f"          {short(g['caused'], 150)}"))
+    else:
+        print("  No FATAL EXCEPTION in the current buffer.")
+
+    section("NATIVE CRASHES")
+    if errors["native_groups"]:
+        for g in errors["native_groups"]:
+            print(f"  [{red('SIG')}] {g['proc']} ×{g['count']}  {g['name']}  last {g['last']}")
+    else:
+        print("  No native crashes (Fatal signal) in the current buffer.")
+
+    section("ANRs")
+    if errors["anr_lines"] or errors["ev_anrs"]:
+        for l in errors["anr_lines"][-5:]:
+            print("  " + l)
+        for e in errors["ev_anrs"][-5:]:
+            print(f"  {e['time']} ev am_anr {e['pkg']}: {dim(short(e['detail'], 110))}")
+    else:
+        print("  No ANRs recorded in the current buffers.")
+
+    section("PROCESS EXITS (last 48h: crashes / ANRs / low-memory kills)")
+    if exits["crashes"]:
+        for c in exits["crashes"][:20]:
+            sev = red(c["reason"]) if c["code"] in (4, 5, 6, 7) else yellow(c["reason"])
+            print(f"  {c['ts'][5:16]}  {short(c['pkg'], 40):<40} {sev:<22} {dim(short(c['subreason'], 44))}")
+    else:
+        print("  No crash/ANR exits recorded in the last 48h.")
+    if exits["lmk"]:
+        top = Counter(c["pkg"] for c in exits["lmk"]).most_common(8)
+        print("  Low-memory kills (6h): " + ", ".join(f"{p} ×{n}" for p, n in top))
+
+    section("EVENTS BUFFER: crashes / ANRs / kills")
+    if errors["ev_crashes"]:
+        print("  Recent am_crash:")
+        for e in errors["ev_crashes"][-5:]:
+            print(f"    {e['time']} {short(e['pkg'], 38):<38} {dim(short(e['detail'], 100))}")
+    if errors["kill_pkgs"]:
+        print("  am_kill reasons: " + ", ".join(f"{short(r, 36)} ×{n}" for r, n in errors["kill_reasons"]))
+        print("  Most killed:     " + ", ".join(f"{short(pkg, 38)} ×{n}" for pkg, n in errors["kill_pkgs"]))
+
+    section("DROPBOX  (persistent system failure records)")
+    if dropbox:
+        counts = Counter(e["tag"] for e in dropbox)
+        print("  Tags: " + ", ".join(f"{k} ×{v}" for k, v in counts.most_common(8)))
+        print("  Recent entries:")
+        for e in dropbox[-8:]:
+            print(f"    {e['time']}  {e['tag']}  {dim('(' + e['meta'] + ')')}")
+        for tag in ("system_server_wtf", "system_app_wtf"):
+            subs = p.dropbox_subjects(tag, limit=4)
+            if subs:
+                print(f"  {tag} subjects:")
+                for s in subs:
+                    print(f"    {s['time'][5:16]}  {short(s['subject'], 100)}")
+    else:
+        print("  Dropbox empty.")
+
+    section("LOGCAT E/F TAGS  (noise filtered; full log written to reports/)")
+    rows = []
+    for s in errors["notable_tags"]:
+        if s["count"] > 0:
+            rows.append([s["level"], short(s["tag"], 34), str(s["count"]), short(s["sample"], 62)])
+    if rows:
+        for l in table(["LVL", "TAG", "COUNT", "SAMPLE MESSAGE"], rows, right=(2,)):
+            print("  " + l)
+    print()
+    noise = errors["noise_tags"]
+    if noise:
+        print("  Benign spam filtered: " + ", ".join(f"{short(s['tag'], 30)} ×{s['count']}" for s in noise[:8]))
+
+    # save report
+    REPORTS_DIR.mkdir(exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    out_path = REPORTS_DIR / f"errors-{stamp}.txt"
+    buf = []
+    buf.append(f"PHONE ERRORS REPORT — {p.prop('ro.product.model')} ({dev.serial}) — {datetime.now():%Y-%m-%d %H:%M:%S}")
+    buf.append(f"Fatal blocks: {errors['fatal_total']}  Groups: {errors['fatal_groups']}")
+    buf.append(f"Native: {errors['native_groups']}")
+    buf.append(f"ANR lines: {errors['anr_lines']}")
+    buf.append(f"Events crashes: {errors['ev_crashes']}")
+    buf.append(f"Events ANRs: {errors['ev_anrs']}")
+    buf.append(f"Exit crashes (48h): {exits['crashes']}")
+    buf.append(f"Exit LMK (6h): {exits['lmk']}")
+    buf.append(f"Dropbox: {dropbox}")
+    buf.append("Notable tags:")
+    for s in errors["notable_tags"]:
+        buf.append(f"  {s['level']}/{s['tag']} ×{s['count']}: {s['sample']}")
+    buf.append("Noise tags:")
+    for s in errors["noise_tags"]:
+        buf.append(f"  {s['level']}/{s['tag']} ×{s['count']}: {s['sample']}")
+    out_path.write_text("\n".join(buf))
+    print()
+    print(dim(f"  Saved: {out_path.relative_to(ROOT)}"))
+    print()
+
+
+def cmd_processes(args):
+    dev = connect(args.serial)
+    p = Phone(dev)
+    ps_rows = p.ps()
+    mem = p.meminfo()
+    zram = p.zram()
+    ci = p.cpuinfo()
+    lru = p.lru()
+    groups = Counter(lru_group(r) for r in lru)
+    non_kernel = [r for r in ps_rows if not r["name"].startswith("[") and r["user"] != "root"]
+
+    print()
+    print(bold_cyan("── PHONE PROCESSES " + "─" * 55))
+    print(f"  {len(non_kernel)} app/system processes + {len(ps_rows) - len(non_kernel)} kernel threads ({len(ps_rows)} tasks)")
+    print(f"  RAM {kb_to_mb(mem['MemTotal']):.0f} MB total · {kb_to_mb(mem['avail']):.0f} MB available ({mem['avail_pct']:.0f}%) · swap {kb_to_mb(mem['swap_used']):.0f} MB used (zram {kb_to_mb(zram['phys_kb']):.0f} MB physical) · load {p.loadavg()['load1']:.1f}")
+    print("  LRU state:  " + " · ".join(f"{k.lower()} {groups.get(k, 0)}" for k in ["Foreground/visible", "Perceptible", "Service", "Cached", "Persistent", "Background"] if groups.get(k, 0)))
+
+    section("TOP MEMORY (RSS from ps)")
+    top_mem = sorted(non_kernel, key=lambda r: -r["rss"])[: args.limit]
+    rows = [[f"{kb_to_mb(r['rss']):.0f}", r["pid"], short(r["name"], 46)] for r in top_mem]
+    for l in table(["MB", "PID", "PROCESS"], rows, right=(0, 1)):
+        print("  " + l)
+
+    section("TOP CPU (dumpsys cpuinfo recent window)")
+    rows = []
+    for c in ci["procs"][: max(8, args.limit - 5)]:
+        rows.append([f"{c['pct']:.1f}%", c["pid"], short(c["name"], 44),
+                     f"{c['user']:.0f}u/{c['kernel']:.0f}k" if c["user"] is not None else ""])
+    for l in table(["CPU", "PID", "PROCESS", "USER/KERN"], rows, right=(0, 1, 3)):
+        print("  " + l)
+
+    section("LRU PROCESS LIST  (state, pid, name)")
+    rows = []
+    for r in lru:
+        rows.append([short(r["state"], 7), r["adj"], r["pid"], short(r["name"], 48)])
+    for l in table(["STATE", "ADJ", "PID", "PROCESS"], rows, right=(2,)):
+        print("  " + l)
+
+    # events
+    kills = p.errors()["kill_pkgs"]
+    if kills:
+        section("MOST KILLED PROCESSES  (events buffer)")
+        print("  " + ", ".join(f"{short(pkg, 38)} ×{n}" for pkg, n in kills))
+
+    if args.save:
+        REPORTS_DIR.mkdir(exist_ok=True)
+        out = REPORTS_DIR / f"processes-{datetime.now():%Y%m%d-%H%M%S}.txt"
+        lines = [f"{r['stat']:>4} {r['pid']:>6} {r['user']:<12} {kb_to_mb(r['rss']):>6.0f} MB  {r['name']}" for r in sorted(ps_rows, key=lambda r: -r["rss"])]
+        out.write_text("\n".join(lines))
+        print(dim(f"\n  Saved full ps table: {out.relative_to(ROOT)}"))
+    print()
+
+
+def cmd_locks(args):
+    dev = connect(args.serial)
+    p = Phone(dev)
+    locks = p.locks()
+    ps_rows = p.ps()
+
+    print()
+    print(bold_cyan("── SYSTEM LOCKS, WAKELOCKS & WAKEUPS " + "─" * 36))
+    print(f"  Wakefulness: {bold(locks['wakefulness'])} · screen_on={locks['screen_on']} · charging={locks['charging']} · doze {locks['doze_state']} / light {locks['light_state']}")
+    print(f"  Doze enabled: light={locks['light_enabled']} deep={locks['deep_enabled']} · wake-lock stats period: {locks.get('battery_period') or '?'} (since last charge)")
+
+    section("ACTIVE WAKE LOCKS (held right now)")
+    if locks["wake_locks_active"]:
+        for l in locks["wake_locks_active"]:
+            print("  " + l)
+    else:
+        print("  None held at this moment.")
+
+    section("TOP WAKE LOCK HOLDERS  (since last charge)")
+    rows = []
+    for w in sorted(locks["wake_locks"], key=lambda w: -w["seconds"])[: args.limit]:
+        rows.append([fmt_secs(w["seconds"]), str(w["count"]), short(w["pkg"], 38), short(w["name"], 52)])
+    for l in table(["HELD", "COUNT", "PACKAGE (by uid)", "LOCK NAME"], rows, right=(0, 1)):
+        print("  " + l)
+
+    section("ALARM / WAKEUP CONSUMERS  (dumpsys alarm Alarm Stats)")
+    rows = []
+    for a in sorted(locks["alarms"], key=lambda a: (-a["wakeups"], -a["seconds"]))[: args.limit]:
+        rows.append([str(a["wakeups"]), fmt_secs(a["seconds"]), short(a["pkg"], 40), a["uid"]])
+    for l in table(["WAKEUPS", "ALARM TIME", "PACKAGE", "UID"], rows, right=(0, 1)):
+        print("  " + l)
+
+    section("DOZE WHITELIST  (apps exempt from battery optimisation)")
+    system_wl = [w for w in locks["whitelist"] if w["kind"] == "system"]
+    user_wl = [w for w in locks["whitelist"] if w["kind"] == "user"]
+    print(f"  {len(system_wl)} system entries · {len(user_wl)} user-whitelisted:")
+    if user_wl:
+        print("  " + ", ".join(f"{short(w['pkg'], 44)}" for w in user_wl))
+    else:
+        print("  (none)")
+
+    section("BLOCKED ON I/O  (processes in uninterruptible D state)")
+    dstate = [r for r in ps_rows if r["stat"].startswith("D")]
+    if dstate:
+        for r in dstate:
+            note = "  (kernel thread — normal)" if r["name"].startswith("[") else "  ← app blocked on I/O"
+            print(f"  {r['stat']:<4} pid {r['pid']:<6} {short(r['name'], 46)}{dim(note)}")
+    else:
+        print("  No processes currently blocked on I/O.")
+
+    if args.save:
+        REPORTS_DIR.mkdir(exist_ok=True)
+        out = REPORTS_DIR / f"locks-{datetime.now():%Y%m%d-%H%M%S}.txt"
+        out.write_text(json.dumps(locks, indent=1, default=str))
+        print(dim(f"\n  Saved: {out.relative_to(ROOT)}"))
+    print()
+
+
+def cmd_bloat(args):
+    dev = connect(args.serial)
+    p = Phone(dev)
+    level = PROFILE_ORDER[args.profile]
+    pk = p.packages()
+    running = running_map(p)
+
+    print()
+    print(bold_cyan(f"── BLOATWARE CANDIDATES  (profile: {args.profile}) " + "─" * 26))
+    print("  Action = what `./phone optimize --profile %s` would do now." % args.profile)
+    print()
+    rows = []
+    for t in TARGETS:
+        pkg = t["pkg"]
+        if pkg not in pk["all"]:
+            continue
+        disabled = pkg in pk["disabled"]
+        act = planned_action(t, level)
+        if disabled:
+            state = "disabled"
+            cur = "done"
+        else:
+            rss = running.get(pkg, 0)
+            state = f"running {kb_to_mb(rss):.0f} MB" if rss > 0 else "stopped"
+            if act == "disable":
+                cur = "disable"
+            elif act == "restrict":
+                op = p._cache.get("_op_" + pkg)
+                if op is None:
+                    op = appops_get(dev, pkg, "RUN_ANY_IN_BACKGROUND")
+                    p._cache["_op_" + pkg] = op
+                cur = "already restricted" if op == "ignore" else "restrict bg"
+            else:
+                cur = "-"
+        use = ""
+        if pkg == "com.sec.android.app.sbrowser":
+            use = " (your browser)"
+        rows.append([tier_label(t, level), short(pkg, 38), state, cur, short(t["label"] + use, 50)])
+    for l in table(["TIER", "PACKAGE", "NOW", "ACTION", "WHAT IT IS"], rows):
+        print("  " + l)
+    print()
+    print(dim("  Tiers: safe = always; balanced = default profile; aggressive = only with --profile aggressive."))
+    print(dim("  All actions are reversible: ./phone optimize creates a backup and ./phone restore undoes it."))
+    print()
+
+
+def cmd_watch(args):
+    dev = connect(args.serial)
+    interval = max(0.5, args.interval)
+    top_n = max(1, args.top)
+    start = time.time()
+    prev_total = prev_idle = None
+    peak = dict(load=0.0, temp=0.0, swap_mb=0.0)
+    min_avail = 1e18
+    tick = 0
+    tty = sys.stdout.isatty()
+    try:
+        while True:
+            tick += 1
+            now = datetime.now().strftime("%H:%M:%S")
+            raw = dev.shell(
+                "echo '##stat'; grep '^cpu ' /proc/stat; echo '##load'; cat /proc/loadavg; "
+                "echo '##mem'; cat /proc/meminfo; echo '##bat'; dumpsys battery; "
+                "echo '##crash'; logcat -d -b crash -v brief 2>/dev/null | grep -c 'FATAL EXCEPTION' || true"
+            )
+            parts = re.split(r"^##(\w+)\s*$", raw, flags=re.M)
+            sec = {parts[i]: parts[i + 1] for i in range(1, len(parts) - 1, 2)}
+            mem = parse_meminfo(sec.get("mem", ""))
+            bat = parse_battery(sec.get("bat", ""))
+            la = sec.get("load", "0 0 0 0/0").split()
+            load1 = float(la[0]) if la else 0.0
+            stat = [int(x) for x in sec.get("stat", "cpu 0 0 0 0").split()[1:9]]
+            total = sum(stat)
+            idle = stat[3] + (stat[4] if len(stat) > 4 else 0)
+            cpu_pct = None
+            if prev_total is not None and total > prev_total:
+                cpu_pct = 100.0 * (1.0 - (idle - prev_idle) / (total - prev_total))
+            prev_total, prev_idle = total, idle
+
+            try:
+                crashes = int((sec.get("crash", "0").strip() or "0").splitlines()[-1])
+            except ValueError:
+                crashes = 0
+            ci = Phone(dev).cpuinfo()["procs"][:top_n]
+            avail_mb = kb_to_mb(mem.get("avail", 0))
+            swap_mb = kb_to_mb(mem.get("swap_used", 0))
+            peak["load"] = max(peak["load"], load1)
+            peak["temp"] = max(peak["temp"], bat["temp_c"])
+            peak["swap_mb"] = max(peak["swap_mb"], swap_mb)
+            min_avail = min(min_avail, avail_mb)
+
+            if tty:
+                sys.stdout.write("\033[H\033[J")
+            print(bold_cyan(f"── PHONE WATCH  ({dev.serial})  {now}  tick {tick} " + "─" * 20))
+            cpu_s = f"{cpu_pct:.0f}%" if cpu_pct is not None else "  ?"
+            print(f"  load {load1:4.1f} ({la[1]}/{la[2]})  cpu {cpu_s:>4}  mem avail {avail_mb:.0f}/{kb_to_mb(mem.get('MemTotal', 0)):.0f} MB ({mem.get('avail_pct', 0):.0f}%)  swap {swap_mb:.0f} MB ({mem.get('swap_pct', 0):.0f}%)")
+            chg = "charging" if (bat["usb"] or bat["ac"]) else bat["status_text"]
+            print(f"  temp {bat['temp_c']:.1f}°C  battery {bat['level']}% ({chg}, {bat['current_ma']} mA)  crashes in buffer: {crashes}")
+            line = "  top: " + "  ".join(f"{short(c['name'], 26)} {c['pct']:.0f}%" for c in ci)
+            print(line)
+            if args.duration and (time.time() - start) >= args.duration:
+                break
+            time.sleep(interval)
+    except KeyboardInterrupt:
+        print()
+    print()
+    print(dim(f"  Summary over {tick} sample(s): peak load {peak['load']:.2f} · min available RAM {min_avail:.0f} MB · "
+              f"peak swap {peak['swap_mb']:.0f} MB · peak temp {peak['temp']:.1f} °C"))
+    print()
+
+
+def cmd_optimize(args):
+    dev = connect(args.serial)
+    level = PROFILE_ORDER[args.profile]
+    p = Phone(dev)
+    pk = p.packages()
+    settings_now = p.settings()
+    disk_before = p.diskstats()
+    mem_before = p.meminfo()
+    ps_before = p.ps()
+    lru_before = p.lru()
+    running_before = running_map(p)
+
+    plan = []        # dict(kind=..., ...)
+    backup = dict(created=datetime.now().isoformat(timespec="seconds"), profile=args.profile, device=dev.serial,
+                  model=p.prop("ro.product.model", "?"), settings={}, packages=[])
+    changes = 0
+    skipped = []
+
+    # 1. settings
+    target_settings = []
+    target_settings.append(("window_animation_scale", "0.5", "Window animation scale 1.0× → 0.5×"))
+    target_settings.append(("transition_animation_scale", "0.5", "Transition animation scale 1.0× → 0.5×"))
+    target_settings.append(("animator_duration_scale", "0.5", "Animator duration scale 1.0× → 0.5×"))
+    target_settings.append(("wifi_scan_always_enabled", "0", "Always-on Wi-Fi scanning → off (fewer background wakeups)"))
+    target_settings.append(("ble_scan_always_enabled", "0", "Always-on Bluetooth scanning → off (fewer background wakeups)"))
+    for key, new, label in target_settings:
+        old = settings_now.get(key)
+        cur = "1.0" if old is None and key.endswith("scale") else old
+        if cur == new:
+            continue
+        if key.endswith("animation_scale") or key.endswith("duration_scale"):
+            try:
+                v = float(old) if old is not None else 1.0
+            except ValueError:
+                v = 1.0
+            if 0.0 <= v <= 0.5:
+                continue  # already at or below the 0.5x recommendation (0.0 = instant)
+        plan.append(dict(kind="setting", key=key, old=old, new=new, label=label))
+        backup["settings"][key] = dict(old=old, new=new)
+        changes += 1
+
+    # 2. packages
+    for t in TARGETS:
+        pkg = t["pkg"]
+        if pkg not in pk["all"]:
+            continue
+        if pkg in pk["disabled"]:
+            if planned_action(t, level):
+                skipped.append((pkg, "already disabled"))
+            continue
+        act = planned_action(t, level)
+        if act is None:
+            continue
+        if act == "disable":
+            plan.append(dict(kind="disable", pkg=pkg, label=t["label"], tier=tier_label(t, level)))
+            backup["packages"].append(dict(pkg=pkg, label=t["label"], action="disable"))
+            changes += 1
+        elif act == "restrict":
+            ops = {}
+            need = False
+            for op in ("RUN_ANY_IN_BACKGROUND", "RUN_IN_BACKGROUND"):
+                mode = appops_get(dev, pkg, op)
+                ops[op] = mode
+                if mode != "ignore":
+                    need = True
+            if need:
+                plan.append(dict(kind="restrict", pkg=pkg, label=t["label"], tier=tier_label(t), ops=ops))
+                backup["packages"].append(dict(pkg=pkg, label=t["label"], action="restrict", ops=ops))
+                changes += 1
+            elif args.profile != "safe":
+                skipped.append((pkg, "background already restricted"))
+
+    # 3. force-stop running bloat targets that stay installed (background-restricted apps
+    #    keep running until stopped; restricted alone does not kill the process)
+    stop_pkgs = []
+    for t in TARGETS:
+        pkg = t["pkg"]
+        if pkg in pk["all"] and pkg not in pk["disabled"] and planned_action(t, level) == "restrict" \
+                and running_before.get(pkg, 0) > 0:
+            stop_pkgs.append(pkg)
+    stop_pkgs = sorted(set(stop_pkgs))
+    if stop_pkgs:
+        plan.append(dict(kind="force-stop", pkgs=stop_pkgs,
+                         label=f"Force-stop {len(stop_pkgs)} running bloat process group(s): " + ", ".join(short(x, 28) for x in stop_pkgs[:5]) + ("…" if len(stop_pkgs) > 5 else "")))
+
+    # 4. housekeeping
+    free_pct_before = 100.0 * disk_before["data_free_kb"] / max(1, disk_before["data_total_kb"])
+    trim_needed = disk_before["app_cache_size"] > 100 * 1024 * 1024 and free_pct_before < 60
+    if trim_needed:
+        plan.append(dict(kind="trim", label=f"Trim app caches (currently {fmt_bytes(disk_before['app_cache_size'])})"))
+    plan.append(dict(kind="killall", label="Kill cached background processes (am kill-all)"))
+    if args.dexopt:
+        pending = [k for k, v in p.dexopt()["pkg_status"].items() if v in ("verify", "run-from-apk")]
+        plan.append(dict(kind="dexopt", mode=args.dexopt_mode,
+                         label=f"AOT-compile {len(pending) or 'all'} packages with dexopt mode '{args.dexopt_mode}' (takes 10–25 min)"))
+        backup["dexopt"] = dict(mode=args.dexopt_mode)
+
+    # ── print plan
+    print()
+    print(bold_cyan(f"── PHONE OPTIMIZE  (profile: {args.profile}) " + "─" * 32))
+    print(f"  Device: {backup['model']} ({dev.serial})")
+    print()
+    if plan:
+        for i, a in enumerate(plan, 1):
+            k = a["kind"]
+            if k == "setting":
+                print(f"  {i:>2}. [setting]  {a['label']}  ({a['old'] if a['old'] is not None else 'unset'} → {a['new']})")
+            elif k == "disable":
+                print(f"  {i:>2}. [disable]  {a['pkg']}  — {a['label']}  ({a['tier']})")
+            elif k == "restrict":
+                print(f"  {i:>2}. [restrict] {a['pkg']}  — {a['label']}  (background restricted; app still works)")
+            elif k == "force-stop":
+                print(f"  {i:>2}. [stop]     {a['label']}")
+            elif k == "trim":
+                print(f"  {i:>2}. [cache]    {a['label']}")
+            elif k == "killall":
+                print(f"  {i:>2}. [ram]      {a['label']}")
+            elif k == "dexopt":
+                print(f"  {i:>2}. [dexopt]   {a['label']}")
+    else:
+        print("  Nothing to change — already optimized for this profile.")
+    if skipped:
+        print()
+        print(dim("  Already done / skipped: " + ", ".join(f"{pkg} ({why})" for pkg, why in skipped[:10]) + ("…" if len(skipped) > 10 else "")))
+    print()
+
+    if args.dry_run or (not args.yes and not sys.stdin.isatty()):
+        if not args.dry_run:
+            print(yellow("  Non-interactive shell: showing plan only. Re-run with --yes to apply, or run in a terminal."))
+        print(dim("  Dry run — nothing was changed."))
+        print()
+        return
+
+    if not args.yes:
+        try:
+            ans = input("  Apply these changes? [y/N] ").strip().lower()
+        except EOFError:
+            ans = "n"
+        if ans not in ("y", "yes"):
+            print("  Aborted; nothing changed.")
+            return
+
+    # ── backup (only when something reversible changes)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    bdir = None
+    if backup["settings"] or backup["packages"]:
+        BACKUPS_DIR.mkdir(exist_ok=True)
+        bdir = BACKUPS_DIR / stamp
+        bdir.mkdir(parents=True, exist_ok=True)
+        (bdir / "backup.json").write_text(json.dumps(backup, indent=1))
+        write_restore_sh(bdir / "restore.sh", dev, backup)
+
+    # ── apply
+    log_lines = []
+    def log(s=""):
+        print(s)
+        log_lines.append(re.sub(r"\033\[[0-9;]*m", "", str(s)))
+
+    log()
+    log(bold(f"  Applying ({len(plan)} action(s))…" + (f" backup: {bdir.relative_to(ROOT)}" if bdir else "")))
+    ok_n = fail_n = 0
+    for a in plan:
+        k = a["kind"]
+        if k == "setting":
+            ok, cur, msg = set_setting(dev, a["key"], a["new"])
+            if ok:
+                ok_n += 1
+                log(f"  {green('✔')} {a['label']}")
+            else:
+                fail_n += 1
+                log(f"  {red('✘')} {a['label']} — value is {cur!r} after write {msg[:80]}")
+        elif k == "disable":
+            ok, msg = disable_pkg(dev, a["pkg"])
+            if ok:
+                ok_n += 1
+                log(f"  {green('✔')} disabled {a['pkg']}")
+            else:
+                fail_n += 1
+                log(f"  {red('✘')} could not disable {a['pkg']}: {short(msg, 110)}")
+        elif k == "restrict":
+            good = True
+            for op in ("RUN_ANY_IN_BACKGROUND", "RUN_IN_BACKGROUND"):
+                ok, msg = appops_set(dev, a["pkg"], op, "ignore")
+                if not ok:
+                    good = False
+                    log(f"  {red('✘')} restrict {a['pkg']} {op}: {short(msg, 90)}")
+            if good:
+                ok_n += 1
+                log(f"  {green('✔')} restricted background: {a['pkg']}")
+            else:
+                fail_n += 1
+        elif k == "force-stop":
+            stopped = 0
+            for pkg in a["pkgs"]:
+                rc, out, err = dev.run(["shell", f"am force-stop {shq(pkg)}"])
+                if rc == 0 and "exception" not in (out + err).lower() and "error" not in (out + err).lower():
+                    stopped += 1
+                else:
+                    log(f"  {red('✘')} force-stop {pkg}: {short((out + err).strip(), 80)}")
+            ok_n += 1
+            log(f"  {green('✔')} force-stopped {stopped}/{len(a['pkgs'])} bloat processes")
+        elif k == "trim":
+            before_free = disk_before["data_free_kb"]
+            rc, out, err = dev.run(["shell", "pm trim-caches 128G"], timeout=180)
+            msg = (out + err).strip()
+            time.sleep(0.4)
+            d_now = Phone(dev).diskstats()
+            freed = d_now["data_free_kb"] - before_free
+            free_pct_now = 100.0 * d_now["data_free_kb"] / max(1, d_now["data_total_kb"])
+            if freed > 10 * 1024:
+                ok_n += 1
+                log(f"  {green('✔')} trimmed caches: free storage {fmt_bytes(before_free * 1024)} → {fmt_bytes(d_now['data_free_kb'] * 1024)} (freed {fmt_bytes(freed * 1024)})")
+            elif free_pct_now >= 50:
+                ok_n += 1
+                log(f"  {green('✔')} caches already trimmed (free storage {fmt_bytes(d_now['data_free_kb'] * 1024)}, {free_pct_now:.0f}% free)")
+            else:
+                fail_n += 1
+                log(f"  {red('✘')} cache trim freed only {fmt_bytes(max(0, freed) * 1024)} {short(msg, 80)}")
+        elif k == "killall":
+            rc, out, err = dev.run(["shell", "am kill-all"])
+            ok_n += 1 if rc == 0 else 0
+            log(f"  {green('✔') if rc == 0 else red('✘')} am kill-all")
+        elif k == "dexopt":
+            log("  … dexopt started (this is the slow step; progress every 25 packages)")
+            okc, badc = run_dexopt(dev, a["mode"], lambda m: log("  " + m))
+            ok_n += 1 if okc else 0
+            log(f"  {green('✔')} dexopt: {okc} compiled, {badc} failed")
+
+    stopped_left, still_left = stop_disabled_leftovers(dev)
+    if stopped_left:
+        log(f"  {green('✔')} force-stopped leftover disabled process(es): " + ", ".join(stopped_left))
+    if still_left:
+        log(dim("  note: persistent system-UID process still alive (refuses force-stop; package is disabled): " + ", ".join(still_left) + " — cannot be killed from adb shell"))
+
+    # ── verify + after snapshot
+    time.sleep(1.0)
+    p2 = Phone(dev)
+    pk2 = p2.packages()
+    mem_after = p2.meminfo()
+    disk_after = p2.diskstats()
+    lru_after = p2.lru()
+    disabled_plan = [x["pkg"] for x in backup["packages"] if x["action"] == "disable"]
+    failed_disables = [x for x in disabled_plan if x not in pk2["disabled"]]
+    if failed_disables:
+        log(yellow("  Note: these packages refused disable-user: " + ", ".join(failed_disables)))
+    changed_list = [x for x in backup["packages"] if x["action"] == "disable" and x["pkg"] in pk2["disabled"]]
+    # only keep actually-changed disables in backup so restore is accurate
+    backup["packages"] = [x for x in backup["packages"] if not (x["action"] == "disable" and x["pkg"] in failed_disables)]
+    backup["settings"] = {k: v for k, v in backup["settings"].items() if p2.settings().get(k) == v["new"]}
+    if bdir is not None:
+        (bdir / "backup.json").write_text(json.dumps(backup, indent=1))
+        write_restore_sh(bdir / "restore.sh", dev, backup)
+
+    log()
+    log(bold("  RESULT"))
+    log(f"    Actions OK: {ok_n} · failed: {fail_n} · packages disabled: {len(changed_list)}")
+    log(f"    RAM available:  {kb_to_mb(mem_before['avail']):.0f} MB → {kb_to_mb(mem_after['avail']):.0f} MB")
+    log(f"    Swap used:      {kb_to_mb(mem_before['swap_used']):.0f} MB → {kb_to_mb(mem_after['swap_used']):.0f} MB")
+    log(f"    Free storage:   {fmt_bytes(disk_before['data_free_kb'] * 1024)} → {fmt_bytes(disk_after['data_free_kb'] * 1024)}")
+    log(f"    LRU processes:  {len(lru_before)} → {len(lru_after)}")
+    log()
+    if bdir is not None:
+        log(f"  Backup:  {bdir.relative_to(ROOT)}  (undo with: ./phone restore {bdir.relative_to(ROOT)})")
+
+    REPORTS_DIR.mkdir(exist_ok=True)
+    (REPORTS_DIR / f"optimize-{stamp}.log").write_text("\n".join(log_lines) + "\n")
+    print()
+
+
+def run_dexopt(dev: Device, mode: str, log=print):
+    out = dev.shell("pm list packages | sed 's/^package://'")
+    all_pkgs = [x.strip() for x in out.splitlines() if x.strip()]
+    # limit to packages whose current status is verify / run-from-apk, if we can read it
+    status = Phone(dev).dexopt()["pkg_status"]
+    pending = [pkg for pkg in all_pkgs if status.get(pkg) in ("verify", "run-from-apk")]
+    pkgs = pending or all_pkgs
+    ok = bad = 0
+    t0 = time.time()
+    for i, pkg in enumerate(pkgs, 1):
+        rc, o, e = dev.run(["shell", f"cmd package compile -m {mode} -f {shq(pkg)}"], timeout=600)
+        msg = (o + e).strip()
+        if msg.startswith("Success"):
+            ok += 1
+        else:
+            bad += 1
+            if bad <= 12:
+                log(f"  ! {pkg}: {short(msg, 90)}")
+        if i % 25 == 0 or i == len(pkgs):
+            log(f"  dexopt [{i}/{len(pkgs)}] ok={ok} failed={bad} elapsed {fmt_secs(time.time() - t0)}")
+    return ok, bad
+
+
+def write_restore_sh(path: Path, dev: Device, backup: dict):
+    lines = ["#!/usr/bin/env bash", "# Auto-generated by `phone optimize` — restores settings and packages from backup.",
+             f"ADB={shq(dev.adb)}", f"SERIAL={shq(dev.serial)}", 'run() { "$ADB" -s "$SERIAL" shell "$1"; }', ""]
+    for pkg in backup.get("packages", []):
+        if pkg["action"] == "disable":
+            lines.append(f"run {shq('pm enable --user 0 ' + pkg['pkg'])}")
+        elif pkg["action"] == "restrict":
+            for op, old in pkg.get("ops", {}).items():
+                mode = old if old in ("allow", "ignore", "deny", "foreground") else "default"
+                lines.append(f"run {shq(f'cmd appops set {pkg['pkg']} {op} {mode}')}")
+    for key, v in backup.get("settings", {}).items():
+        if v.get("old") is None:
+            lines.append(f"run {shq('settings delete global ' + key)}")
+        else:
+            lines.append(f"run {shq(f'settings put global {key} {v['old']}')}")
+    lines += ["echo 'Restore complete. Reboot if RAM Plus / freezer settings changed.'", ""]
+    path.write_text("\n".join(lines))
+    os.chmod(path, 0o755)
+
+
+def cmd_restore(args):
+    dev = connect(args.serial)
+    if args.backup:
+        bdir = Path(args.backup)
+        if not bdir.is_absolute():
+            bdir = (ROOT / bdir).resolve()
+    else:
+        if not BACKUPS_DIR.exists():
+            raise PhoneError("No backups found in ./backups — nothing to restore.")
+        dirs = []
+        for d in sorted(BACKUPS_DIR.iterdir()):
+            bf = d / "backup.json"
+            if not bf.exists():
+                continue
+            try:
+                b = json.loads(bf.read_text())
+            except Exception:
+                continue
+            if b.get("settings") or b.get("packages"):
+                dirs.append(d)
+        if not dirs:
+            raise PhoneError("No backups with settings/packages found in ./backups — nothing to restore.")
+        bdir = dirs[-1]
+    bfile = bdir / "backup.json"
+    if not bfile.exists():
+        raise PhoneError(f"No backup.json in {bdir}")
+    backup = json.loads(bfile.read_text())
+
+    print()
+    print(bold_cyan(f"── PHONE RESTORE  ({bdir.name}) " + "─" * 38))
+    print(f"  Backup from {backup.get('created')} · profile {backup.get('profile')} · model {backup.get('model')}")
+    print()
+    if not args.yes and not sys.stdin.isatty():
+        print(yellow("  Non-interactive shell: pass --yes to confirm restoring from this backup."))
+        return
+    if not args.yes:
+        try:
+            ans = input("  Restore these packages/settings? [y/N] ").strip().lower()
+        except EOFError:
+            ans = "n"
+        if ans not in ("y", "yes"):
+            print("  Aborted.")
+            return
+
+    ok_n = fail_n = 0
+    pk = Phone(dev).packages()
+    for item in backup.get("packages", []):
+        pkg = item["pkg"]
+        if item["action"] == "disable":
+            if pkg not in pk["disabled"]:
+                print(f"  {green('✔')} {pkg} already enabled")
+                ok_n += 1
+                continue
+            ok, msg = enable_pkg(dev, pkg)
+            if ok:
+                ok_n += 1
+                print(f"  {green('✔')} enabled {pkg}")
+            else:
+                fail_n += 1
+                print(f"  {red('✘')} enable {pkg}: {short(msg, 100)}")
+        elif item["action"] == "restrict":
+            for op, old in item.get("ops", {}).items():
+                mode = old if old in ("allow", "ignore", "deny", "foreground") else "default"
+                ok, msg = appops_set(dev, pkg, op, mode)
+                if ok:
+                    ok_n += 1
+                else:
+                    fail_n += 1
+                    print(f"  {red('✘')} {pkg} {op} → {mode}: {short(msg, 90)}")
+            print(f"  {green('✔')} background restrictions lifted: {pkg}")
+    for key, v in backup.get("settings", {}).items():
+        old = v.get("old")
+        if old is None:
+            rc, out, err = dev.run(["shell", f"settings delete global {shq(key)}"])
+            cur = get_setting(dev, key)
+            ok = cur is None
+        else:
+            ok, cur, msg = set_setting(dev, key, old)
+        if ok:
+            ok_n += 1
+            print(f"  {green('✔')} {key} restored to {old if old is not None else 'unset'}")
+        else:
+            fail_n += 1
+            print(f"  {red('✘')} {key} restore failed (now {cur!r})")
+    if backup.get("settings"):
+        print(yellow("  Reboot the phone to apply restored RAM Plus / freezer settings."))
+    print()
+    print(f"  Restore done: {ok_n} OK, {fail_n} failed.")
+    print()
+
+
+# ───────────────────────────── TUI snapshot (JSON) ─────────────────────────────
+def scan_backups() -> list:
+    out = []
+    if not BACKUPS_DIR.exists():
+        return out
+    for d in sorted(BACKUPS_DIR.iterdir(), reverse=True):
+        bf = d / "backup.json"
+        if not bf.exists():
+            continue
+        try:
+            b = json.loads(bf.read_text())
+        except Exception:
+            continue
+        if not (b.get("settings") or b.get("packages")):
+            continue
+        out.append(dict(
+            name=d.name, path=str(d.relative_to(ROOT)), created=b.get("created", ""),
+            profile=b.get("profile", ""), n_settings=len(b.get("settings", [])),
+            n_packages=len(b.get("packages", [])),
+        ))
+    return out
+
+
+def target_ops(dev: Device, targets: list) -> dict:
+    """Bulk-read RUN_ANY_IN_BACKGROUND for every target in one adb round-trip."""
+    pkgs = [t["pkg"] for t in targets]
+    if not pkgs:
+        return {}
+    cmd = "for p in " + " ".join(shq(x) for x in pkgs) + "; do printf 'APPOP %s|' \"$p\"; cmd appops get \"$p\" RUN_ANY_IN_BACKGROUND 2>/dev/null | tr '\\n' ' '; echo; done"
+    out = dev.shell(cmd)
+    ops = {}
+    for line in out.splitlines():
+        if not line.startswith("APPOP ") or "|" not in line:
+            continue
+        pkg, txt = line[6:].split("|", 1)
+        m = re.search(r"RUN_ANY_IN_BACKGROUND:\s*(\S+)", txt)
+        if m:
+            ops[pkg.strip()] = m.group(1)
+        elif "No operations" in txt or "Default mode" in txt:
+            ops[pkg.strip()] = "default"
+        else:
+            ops[pkg.strip()] = "unknown"
+    return ops
+
+
+def cmd_snapshot(args):
+    dev = connect(args.serial)
+    p = Phone(dev)
+    data = collect(p)
+    findings, score, grade = diagnose(data, p)
+    ops = target_ops(dev, [t for t in TARGETS if t["restrict"] is not None])
+    pk = data["packages"]
+    pk_json = {k: (sorted(v) if isinstance(v, set) else v) for k, v in pk.items()}
+    running = running_map(p)
+    targets = []
+    for t in TARGETS:
+        pkg = t["pkg"]
+        installed = pkg in pk["all"]
+        targets.append(dict(
+            pkg=pkg, label=t["label"], disable=t["disable"], restrict=t["restrict"],
+            installed=installed, enabled=installed and pkg not in pk["disabled"],
+            running_kb=int(running.get(pkg, 0)) if installed else 0,
+            op=ops.get(pkg, "default") if installed else "unknown",
+            tier=tier_label(t, 2),
+        ))
+    payload = dict(
+        time=datetime.now().isoformat(timespec="seconds"),
+        score=score, grade=grade, findings=findings,
+        data={**data, "packages": pk_json},
+        targets=targets, backups=scan_backups(), adb=str(dev.adb), serial=dev.serial,
+    )
+    print(json.dumps(payload, default=str))
+
+
+# ───────────────────────────── argparse ─────────────────────────────
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(
+        prog="phone",
+        description="Health checker, error scanner and optimizer for Android phones over ADB (built for Samsung Galaxy A11).",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=textwrap.dedent("""\
+            examples:
+              ./phone doctor                       full health check + saved report
+              ./phone errors                       crashes, ANRs, LMK kills, dropbox, logcat
+              ./phone processes --limit 25         RAM/CPU consumers and LRU state
+              ./phone locks                        wakelocks, alarms, doze whitelist
+              ./phone watch --interval 2           live monitor (Ctrl-C to stop)
+              ./phone bloat                        show bloatware candidates
+              ./phone optimize --dry-run           preview changes for default profile
+              ./phone optimize --yes               apply balanced profile (reversible)
+              ./phone optimize --profile aggressive --yes
+              ./phone optimize --dexopt --yes      + one-time AOT compile (10-25 min)
+              ./phone restore                      undo the last optimize run
+        """),
+    )
+    ap.add_argument("--serial", help="ADB serial (default: auto-detect the connected phone)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("doctor", help="full system health check (default)")
+    s.set_defaults(func=cmd_doctor)
+
+    s = sub.add_parser("errors", help="crashes, ANRs, LMK kills, dropbox and logcat errors")
+    s.set_defaults(func=cmd_errors)
+
+    s = sub.add_parser("processes", help="process breakdown: RAM, CPU, LRU states")
+    s.add_argument("--limit", type=int, default=18, help="rows per table (default 18)")
+    s.add_argument("--save", action="store_true", help="save full ps table to reports/")
+    s.set_defaults(func=cmd_processes)
+
+    s = sub.add_parser("locks", help="wakelocks, wakeup alarms, doze state, I/O blocked")
+    s.add_argument("--limit", type=int, default=15, help="rows per table (default 15)")
+    s.add_argument("--save", action="store_true", help="save lock data as JSON to reports/")
+    s.set_defaults(func=cmd_locks)
+
+    s = sub.add_parser("watch", help="live monitor of load, memory, swap, temperature")
+    s.add_argument("--interval", type=float, default=2.0, help="seconds between samples (default 2)")
+    s.add_argument("--duration", type=float, default=0, help="stop after N seconds (0 = until Ctrl-C)")
+    s.add_argument("--top", type=int, default=5, help="number of top CPU processes (default 5)")
+    s.set_defaults(func=cmd_watch)
+
+    s = sub.add_parser("bloat", help="list bloatware candidates and planned actions")
+    s.add_argument("--profile", choices=list(PROFILE_ORDER), default="balanced")
+    s.set_defaults(func=cmd_bloat)
+
+    s = sub.add_parser("snapshot", help="machine-readable JSON snapshot (used by the TUI)")
+    s.set_defaults(func=cmd_snapshot)
+
+    s = sub.add_parser("optimize", help="apply reversible performance optimizations")
+    s.add_argument("--profile", choices=list(PROFILE_ORDER), default="balanced",
+                   help="safe / balanced (default) / aggressive")
+    s.add_argument("--dry-run", action="store_true", help="show the plan without changing anything")
+    s.add_argument("--yes", action="store_true", help="apply without asking (required when not a TTY)")
+    s.add_argument("--dexopt", action="store_true", help="also AOT-compile packages (slow, one-time, big launch-speed win)")
+    s.add_argument("--dexopt-mode", choices=["speed-profile", "speed"], default="speed-profile",
+                   help="dexopt filter (default speed-profile; 'speed' compiles everything)")
+    s.set_defaults(func=cmd_optimize)
+
+    s = sub.add_parser("restore", help="undo an optimize run using its backup")
+    s.add_argument("backup", nargs="?", help="backup directory (default: newest in ./backups)")
+    s.add_argument("--yes", action="store_true", help="restore without asking")
+    s.set_defaults(func=cmd_restore)
+    return ap
+
+
+def main(argv=None):
+    try:
+        sys.stdout.reconfigure(line_buffering=True)
+    except Exception:
+        pass
+    ap = build_parser()
+    if argv is None and len(sys.argv) == 1:
+        argv = ["doctor"]
+    args = ap.parse_args(argv)
+    try:
+        args.func(args)
+    except PhoneError as e:
+        print(red(f"phone: {e}"), file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("\nInterrupted.", file=sys.stderr)
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

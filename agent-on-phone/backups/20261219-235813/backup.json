@@ -1,0 +1,252 @@
+{
+ "created": "2026-12-19T23:58:13",
+ "profile": "aggressive",
+ "device": "R9JNC05FY0J",
+ "model": "SM-A115F",
+ "settings": {
+  "wifi_scan_always_enabled": {
+   "old": "1",
+   "new": "0"
+  },
+  "ble_scan_always_enabled": {
+   "old": "1",
+   "new": "0"
+  }
+ },
+ "packages": [
+  {
+   "pkg": "com.android.vending",
+   "label": "Google Play Store",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.google.android.googlequicksearchbox",
+   "label": "Google app / Assistant",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.google.android.apps.maps",
+   "label": "Google Maps",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.google.android.youtube",
+   "label": "YouTube",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.google.android.gm",
+   "label": "Gmail (aggressive \u2014 may delay mail push)",
+   "action": "restrict",
+   "ops": {
+    "RUN_ANY_IN_BACKGROUND": "default",
+    "RUN_IN_BACKGROUND": "default"
+   }
+  },
+  {
+   "pkg": "com.sec.android.app.samsungapps",
+   "label": "Galaxy Store (20m wake lock)",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.sec.android.daemonapp",
+   "label": "Samsung Weather",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.samsung.android.beaconmanager",
+   "label": "Samsung Beacon Manager (device scanning)",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.samsung.android.mobileservice",
+   "label": "Samsung Account social sync service",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.samsung.android.scloud",
+   "label": "Samsung Cloud",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.samsung.android.fmm",
+   "label": "Find My Mobile (loses remote locate)",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.samsung.android.app.galaxyfinder",
+   "label": "Samsung Finder",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.samsung.android.app.taskedge",
+   "label": "Edge panel: Task edge",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.samsung.android.app.appsedge",
+   "label": "Edge panel: Apps edge",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.samsung.android.app.clipboardedge",
+   "label": "Edge panel: Clipboard",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.samsung.android.video",
+   "label": "Samsung Video player",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.samsung.android.app.cocktailbarservice",
+   "label": "Edge panels service",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.samsung.android.service.peoplestripe",
+   "label": "People edge",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.samsung.android.mdx.quickboard",
+   "label": "Multi control / Quick Share board",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.samsung.android.mdx.kit",
+   "label": "Multi control kit",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.samsung.android.smartmirroring",
+   "label": "Smart View (screen mirroring)",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.samsung.android.allshare.service.fileshare",
+   "label": "AllShare file sharing",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.samsung.android.allshare.service.mediashare",
+   "label": "AllShare media sharing",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.samsung.android.app.sharelive",
+   "label": "Quick Share",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.samsung.android.app.settings.bixby",
+   "label": "Bixby settings",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.samsung.android.mapsagent",
+   "label": "Samsung Maps agent",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.samsung.android.location",
+   "label": "Samsung Location service",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.samsung.android.forest",
+   "label": "Digital Wellbeing",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.samsung.android.da.daagent",
+   "label": "Samsung Device Activity agent",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.samsung.android.rubin.app",
+   "label": "Modes and Routines (Bixby Routines)",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.sec.android.app.quicktool",
+   "label": "Edge quick tools",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.sec.android.app.DataCreate",
+   "label": "Factory automation test (junk)",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.sec.android.app.bluetoothtest",
+   "label": "Bluetooth test app",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.sec.epdgtestapp",
+   "label": "ePDG test app",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.samsung.android.networkdiagnostic",
+   "label": "Samsung network diagnostic",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.hiya.star",
+   "label": "Hiya caller ID",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.samsung.android.kgclient",
+   "label": "Knox Guard client",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.samsung.android.mdm",
+   "label": "Samsung MDM agent",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.sec.enterprise.knox.cloudmdm.smdms",
+   "label": "Knox cloud MDM agent",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.sec.enterprise.mdm.services.simpin",
+   "label": "Knox MDM service",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.samsung.klmsagent",
+   "label": "Knox license agent",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.google.android.apps.tachyon",
+   "label": "Google Meet / Duo",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.google.android.gms.location.history",
+   "label": "Google Location History",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.google.android.feedback",
+   "label": "Google feedback",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.google.android.partnersetup",
+   "label": "Google partner setup",
+   "action": "disable"
+  },
+  {
+   "pkg": "com.google.android.apps.turbo",
+   "label": "Device Health Services (adaptive battery)",
+   "action": "disable"
+  }
+ ]
+}

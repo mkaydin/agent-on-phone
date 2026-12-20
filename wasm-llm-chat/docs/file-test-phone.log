@@ -1,0 +1,13 @@
+UI: {"ragNodes":[],"attachBtn":true,"genLabels":["Creativity","Max reply tokens"],"maxtok":["96*","192","384"],"chips":[],"scrollW":411,"clientW":411}
+LOADED: {"left":"SmolLM2 135M Instruct · Q4_0 · Q4_0 · ctx 1024","right":"CPU worker · WASM SIMD · browser cache","err":"","badge":"● CPU","seconds":3.1} mem: {"availMB":391,"swapFreeMB":2619}
+ATTACH: {"attachedFiles":1} {"rowHidden":false,"name":"picnic-note.txt","meta":"104 B · 104 chars · included in prompt"}
+  [120.9s] FIRST TOKEN: "The"
+
+[Phone file Q] DONE in 188s (first token 120.9s)
+  user bubble: When and where is the picnic?
+  user meta: 📎 picnic-note.txt · 104 B · 104 chars (29 tokens) included in prompt
+  A: The picnic is on Friday at 3 PM in the north park. The secret word is PINEAPPLE. The picnic is on Friday at 3 PM in the north park. The secret word is PINEAPPLE.
+  meta: 46 tok · 0.2 tok/s · 187.8s · WASM SIMD
+  status: SmolLM2 135M Instruct · Q4_0 · Q4_0 · ctx 1024 | CPU worker · WASM SIMD · browser cache
+  min MemAvailable: 399 MB
+mem after: {"availMB":524,"swapFreeMB":2563}

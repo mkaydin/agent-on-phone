@@ -1,0 +1,18 @@
+UI: {"ragNodes":[],"attachBtn":true,"genLabels":["Creativity","Max reply tokens"],"maxtok":["96*","192","384"]}
+LOADED in 0.8s: {"left":"SmolLM2 135M Instruct · Q4_0 · Q4_0 · ctx 1024","right":"CPU worker · WASM SIMD · downloaded","err":"","badge":"● CPU","greeting":"Hi! I'm SmolLM2 135M Instruct · Q4_0 running locally in this browser tab on the CPU worker (WASM) (Q4_0 · 135M). Ask me anything — or tap a "}
+ATTACH: {"rowHidden":false,"name":"file_tiny.txt","meta":"75 B · 75 chars · included in prompt"}
+
+[Android-UA CPU worker file Q] 6.4s
+  user bubble: When and where is the picnic? | meta: 📎 file_tiny.txt · 75 B · 75 chars (21 tokens) included in prompt
+  A: The picnic is on Friday at 3 PM in the north park.
+  meta: 14 tok · 2.2 tok/s · 6.3s · WASM SIMD
+
+SYNTHETIC attach: {"attachedFiles":1} {"rowHidden":false,"name":"synthetic.txt","meta":"64 B · 64 chars · included in prompt"}
+
+[Synthetic File] user meta: 📎 synthetic.txt · 64 B · 64 chars (20 tokens) included in prompt
+  A: The secret word is PINEAPPLE. The meeting is at noon in room 42.
+
+The answer is PINEAPPLE.
+  meta: 30 tok · 4.0 tok/s · 7.4s · WASM SIMD
+
+logs: (none)
